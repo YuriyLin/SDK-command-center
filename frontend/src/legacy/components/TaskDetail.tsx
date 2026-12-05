@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, Task, TaskEvent } from "../api";
-import { FINISHED, downloadFile } from "../api";
-import { PERMISSION_LABEL, STATUS_LABEL, agentColor, clock, duration, fmtValue, useNow } from "../util";
+import type { Agent, Task, TaskEvent } from "../../api";
+import { FINISHED, downloadFile } from "../../api";
+import { PERMISSION_LABEL, STATUS_LABEL, agentColor, clock, duration, fmtValue, useNow } from "../../util";
 
 interface Props {
   task: Task | null;
