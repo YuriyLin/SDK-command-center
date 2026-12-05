@@ -3,17 +3,19 @@ import { ApiError, api, clearToken, setToken } from "./api";
 import type { AOProject, AOSession, AOStatus, Counts, LiveMsg, Team } from "./cc";
 import { cc, connectLive } from "./cc";
 import LegacyApp from "./legacy/LegacyApp";
+import OrqyApp from "./orqy/OrqyApp";
 import ChatPage from "./pages/ChatPage";
 import TasksPage from "./pages/TasksPage";
 import TeamPage from "./pages/TeamPage";
 
-export type Route = { page: "chat"; session?: string } | { page: "tasks"; task?: string } | { page: "team" } | { page: "legacy" };
+export type Route = { page: "chat"; session?: string } | { page: "tasks"; task?: string } | { page: "team" } | { page: "legacy" } | { page: "orqy" };
 
 function parseHash(): Route {
   const [page, id] = location.hash.replace(/^#\/?/, "").split("/");
   if (page === "tasks") return { page: "tasks", task: id || undefined };
   if (page === "team") return { page: "team" };
   if (page === "legacy") return { page: "legacy" };
+  if (page === "orqy") return { page: "orqy" };
   return { page: "chat", session: id || undefined };
 }
 export function go(r: Route) {
@@ -136,6 +138,7 @@ export default function App() {
   }, [authed, status?.daemon.ok, boot]);
 
   if (route.page === "legacy") return <LegacyApp />;
+  if (route.page === "orqy") return <OrqyApp />;
   if (authed === null) return <div className="cc-boot"><span className="cc-logo" />連線中…</div>;
   if (!authed) return <Login onDone={() => { setAuthed(null); boot(); }} />;
 
