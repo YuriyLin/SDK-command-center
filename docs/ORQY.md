@@ -117,3 +117,44 @@ Mock Event Generator ──事件──▶ Store（reduce 成狀態）──▶ 
 - Stage 2：寫 `/ws/live` 轉接器，用真實的 AO 與 tracker 事件驅動同一個畫面，並在 Yuriy 的電腦上實測。
 - 把 ORQY 的視覺套用到現有的對話、任務、團隊頁面。
 - 事件量變大後，評估改用 PixiJS 與 React Flow。
+
+## 9. 階段 B：3D 物流世界 M0
+
+物流世界多了 3D 版（React Three Fiber），右上角可以切換 2D／3D。SVG 園區保留，是正式的備援。
+
+### 架構
+
+```
+Store（事件 reduce）──▶ world/project.ts 世界投影（畫面上該出現什麼）──┬─▶ Park.tsx（2D SVG）
+                         world/layout.ts 穩定版面（地塊座標）           └─▶ world3d/（3D，延遲載入）
+                         world/kit.json 建模參數 ──────────────────────────▶ tools/blender/orqy_kit.py（.glb）
+```
+
+- **世界投影共用**：2D 和 3D 都只畫 `projectWorld()` 算出來的實體（狀態牌、貨箱、工作人員、貨櫃、柵欄、車輛），所以兩邊的狀態一定一致。每個實體在 2D 帶 `data-oq`、在 3D 帶 `userData.oq`，測試把兩邊實際畫出來的東西拿來比。
+- **參數式建模**：`kit.json` 定義每種建築的樓層、層高、屋頂（鋸齒、拱頂、山牆、平頂）、主色、裝卸口、倒角。五座工廠共用同一副骨架，只換主色。全部是程式產生的幾何，不用貼圖；共用品牌色材質，同色只建一次。建築不會動的零件會依材質合併（`world3d/static.tsx`），draw call 約減半。
+- **動畫層與目標狀態分離**（`world3d/director.ts`）：任務狀態只看事件；動畫層只決定車子畫在哪裡。同路線同時出發的運送合併成一台車；同一個貨箱換下一趟時，新車從舊車的位置接過去，最多排 3 段，超過就直接跳到目標；重連、重新整理、背景分頁回來、落後太多都直接跳到目標，不補播。背景分頁停止渲染；「減少動態」時車輛停在路線中點（跟 2D 一樣），只在狀態改變時重畫。
+- **穩定版面**（`world/layout.ts`）：地塊分配存在 localStorage（`orqy_layout_v1`）。新的 provider 只往東加地塊，原有建築座標永遠不變。
+- **鏡頭**：等角正交鏡頭；拖曳平移、滾輪縮放；點建築會聚焦那一棟並打開 Inspector，「總覽」回到全景。狀態牌是覆蓋在 Canvas 上的一層 HTML，每幀投影位置。
+- **備援**：沒有 WebGL（或網址加 `?nowebgl`）時自動顯示 SVG 園區並說明原因；3D 出錯時也會自動切回 2D。
+
+順帶修了一個 Store 的問題：同一個貨箱在短時間內有好幾趟運送時（突發、重試），舊的一趟比新的晚抵達，會把貨箱「拉回」舊目的地。現在新的一趟會讓舊的作廢。
+
+### 驗收方式
+
+| 項目 | 怎麼確認 |
+|---|---|
+| 2D/3D 一致 | `npm test`：`world.test.tsx` 用兩份真實事件檔，每套用一個事件就比一次 2D 與 3D 實際畫出的實體；示範模式整趟與壓力事件也比 |
+| 壓力 | `npm test`：1 秒 500 個事件、五座工廠滿載、同一任務重試 3 次、中途斷線 600ms 重連；每一幀檢查動畫層的車 = 目標狀態的車、排隊 ≤ 3 段、車在路線上，最後狀態等於乾淨重播。畫面上也有「壓力測試」按鈕 |
+| 版面 | `npm test`：加入第 6、7 個 provider 後原有座標不變、不重疊、重新整理後一樣 |
+| 備援 | `npm test`：沒有 WebGL 時顯示 SVG 園區、3D 按鈕停用；有 WebGL 時 Three.js 延遲載入 |
+| 大小 | `npm run size`：3D chunk 壓縮後約 254 KB（上限 1.5 MB）；主程式 129 KB（加入 3D 前 126.8 KB），Three.js 不在主程式裡 |
+| 效能 | 只能在實體 GPU 上量。開 `http://localhost:5173/orqy.html?fps`，或在 3D 右上角按「效能」，左上角會顯示 fps、最慢一幀、draw calls、三角形數。目標 ≥ 55 fps |
+
+### 程式 vs Blender
+
+`tools/blender/orqy_kit.py` 讀同一份 `kit.json`，用 Blender 的 bmesh 與真正的倒角產生 `tools/blender/out/orqy_kit.glb`（143 個物件、21 種材質、約 1.1 萬個三角形、617 KB，gzip 後 62 KB）。開發時開 `/kit-compare.html` 可以左右對照。
+
+- 程式化（正式使用）：不用下載素材、狀態可以直接改顏色與亮燈、新 provider 自動長出一座工廠。
+- Blender：倒角與細節更好做，適合之後量產精緻素材（階段 D 再決定），但每次改參數都要重新匯出。
+
+執行：`blender -b -P tools/blender/orqy_kit.py -- --out tools/blender/out/orqy_kit.glb`，或安裝 `pip install bpy` 後 `python tools/blender/orqy_kit.py`。

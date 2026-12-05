@@ -98,10 +98,10 @@
 .oq-tone { fill: var(--line-2); }
 .oq-tone.running { fill: var(--st-running); } .oq-tone.blocked { fill: var(--st-blocked); } .oq-tone.queued { fill: var(--st-queued); }
 .oq-tone.review { fill: var(--st-review); } .oq-tone.done, .oq-tone.completed { fill: var(--st-completed); } .oq-tone.failed { fill: var(--st-failed); }
-.oq-legend { position: absolute; left: 16px; bottom: 12px; display: flex; gap: 12px; list-style: none; margin: 0; padding: 6px 10px; border-radius: 8px; background: #F5F2EEE6; font-size: 11.5px; color: var(--ink-2); flex-wrap: wrap; }
+.oq-legend { z-index: 10; position: absolute; left: 16px; bottom: 12px; display: flex; gap: 12px; list-style: none; margin: 0; padding: 6px 10px; border-radius: 8px; background: #F5F2EEE6; font-size: 11.5px; color: var(--ink-2); flex-wrap: wrap; }
 .oq-legend li { display: flex; align-items: center; gap: 5px; }
 .oq-legend-sep { color: var(--ink-3); padding-left: 10px; border-left: 1px solid var(--line-2); }
-.oq-start { position: absolute; left: 50%; top: 22px; transform: translateX(-50%); width: min(460px, 92%); background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 14px 34px #0F243B14; }
+.oq-start { position: absolute; left: 50%; top: 22px; transform: translateX(-50%); width: min(460px, 92%); background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 14px 34px #0F243B14; z-index: 20; }
 .oq-start h2 { font: 600 18px/1.3 var(--display); }
 .oq-start p { color: var(--ink-2); font-size: 13.5px; }
 .oq-start .oq-btn { align-self: flex-start; }
@@ -365,3 +365,28 @@
   .oq-inspector { left: 12px; right: 12px; width: auto; top: auto; bottom: 12px; max-height: 70vh; }
   .oq-legend-sep { display: none; }
 }
+
+/* ---------- 物流世界舞台：2D／3D ---------- */
+.oq-stage { position: relative; flex: 1; min-height: 0; display: flex; }
+.oq-3d canvas { touch-action: none; cursor: grab; }
+.oq-3d canvas:active { cursor: grabbing; }
+.oq-3d { background: #EEE9E2; }
+.oq-3d-loading { flex: 1; display: grid; place-items: center; color: var(--ink-3); font-size: 13px; }
+.oq-stage-tools { position: absolute; top: 12px; right: 14px; display: flex; gap: 6px; align-items: center; z-index: 40; }
+.oq-stage-tools .oq-seg { box-shadow: 0 1px 2px #0F243B14; }
+.oq-chip { height: 32px; padding: 0 10px; border-radius: 8px; background: #FBFAF8E6; border: 1px solid var(--line-2); font-size: 12px; color: var(--ink-2); white-space: nowrap; display: inline-flex; align-items: center; }
+.oq-chip[aria-pressed="true"] { background: var(--ink); color: var(--fog); border-color: var(--ink); }
+.oq-chip.info { background: #E9F0EF; border-color: #BCD1CF; color: var(--teal-deep); }
+.oq-stage-note { position: absolute; top: 52px; right: 14px; max-width: 360px; font-size: 12px; color: #7A5B2B; background: #F2E7D3; border: 1px solid #E2C995; border-radius: 8px; padding: 6px 10px; z-index: 40; }
+.oq-fps { position: absolute; top: 12px; left: 16px; font: 500 12px var(--mono); color: var(--ink-2); background: #FBFAF8E6; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; z-index: 40; }
+.oq-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 5; }
+.oq-labels > * { position: absolute; left: 0; top: 0; visibility: hidden; will-change: transform; }
+.oq-plate3d { background: var(--fog); border: 1px solid #0F243B26; border-radius: 8px; padding: 4px 10px 5px; box-shadow: 0 2px 6px #0F243B1A; white-space: nowrap; text-align: center; user-select: none; margin-top: -8px; }
+.oq-plate3d::after { content: ""; position: absolute; left: 50%; bottom: -7px; width: 1px; height: 6px; background: #0F243B40; }
+.oq-plate3d b { display: block; font: 600 11.5px/1.35 var(--sans); color: var(--ink); }
+.oq-plate3d b.mono { font: 600 11.5px/1.35 var(--mono); }
+.oq-plate3d span { display: flex; align-items: center; gap: 5px; font: 11px/1.35 var(--sans); color: var(--ink-2); justify-content: center; }
+.oq-plate3d .oq-dot { width: 7px; height: 7px; }
+.oq-plate3d.sel { border-color: var(--teal); box-shadow: 0 0 0 2px #5E8E9040, 0 2px 6px #0F243B1A; }
+.oq-dot.idle { background: var(--line-2); }
+.oq-badge3d { background: var(--ink); color: var(--fog); font: 600 10.5px/1 var(--sans); padding: 3px 6px; border-radius: 9px; pointer-events: none; }
