@@ -1,8 +1,8 @@
 // 等角物流園區（純 SVG）。每個會動的東西都由事件投影出來的狀態決定，沒有裝飾性的 NPC。
 import type { KeyboardEvent, PointerEvent as RPointerEvent, ReactNode, WheelEvent } from "react";
 import { useRef, useState } from "react";
-import type { AgentId, PlaceId, Task, Transfer } from "./model";
-import { AGENTS, AGENT_IDS, PLACE_LABEL, PLACE_ROLE } from "./model";
+import type { AgentId, PlaceId, Task } from "./model";
+import { AGENTS, PLACE_LABEL, PLACE_ROLE } from "./model";
 import type { State } from "./store";
 
 export type Selection =
@@ -38,48 +38,10 @@ export function Box({ x, y, z = 0, w, d, h, top, side, front, stroke = "#0F243B2
   );
 }
 
-// ---------- 版面 ----------
-interface Lot { id: PlaceId; x: number; y: number; w: number; d: number; h: number; row: "back" | "front" }
-const BACK_Y = 0.5, BACK_D = 3, LANE_R = 6.0, LANE_L = 7.0, FRONT_Y = 8.3;
-const LOTS: Lot[] = [
-  ...AGENT_IDS.map((id, i) => ({ id, x: 0.5 + i * 4.8, y: BACK_Y, w: 3.6, d: BACK_D, h: 1.5, row: "back" as const })),
-  { id: "queue", x: 0.4, y: FRONT_Y, w: 4.2, d: 3.2, h: 1.7, row: "front" },
-  { id: "checkpoint", x: 5.0, y: 7.9, w: 0.9, d: 0.9, h: 0.9, row: "front" },
-  { id: "hq", x: 6.4, y: FRONT_Y, w: 5.4, d: 3.4, h: 2.7, row: "front" },
-  { id: "qa", x: 12.4, y: FRONT_Y, w: 3.4, d: 3.0, h: 1.5, row: "front" },
-  { id: "assembly", x: 16.4, y: FRONT_Y, w: 3.6, d: 3.0, h: 1.9, row: "front" },
-  { id: "delivery", x: 20.6, y: FRONT_Y, w: 3.2, d: 3.0, h: 1.3, row: "front" },
-];
-const lot = (id: PlaceId) => LOTS.find((l) => l.id === id);
-function dock(id: PlaceId): [number, number] {
-  if (id === "entrance") return [-0.8, 6.5];
-  const l = lot(id)!;
-  if (id === "checkpoint") return [l.x + l.w / 2, 7.45];
-  return l.row === "back" ? [l.x + l.w / 2, BACK_Y + BACK_D + 0.9] : [l.x + l.w / 2, 7.65];
-}
-function route(k: Transfer): [number, number][] {
-  const a = dock(k.from), b = dock(k.to);
-  const lane = b[0] >= a[0] ? LANE_R : LANE_L;
-  return [a, [a[0], lane], [b[0], lane], b];
-}
-function along(path: [number, number][], f: number) {
-  const segs = path.slice(1).map((q, i) => ({ a: path[i], b: q, len: Math.hypot(q[0] - path[i][0], q[1] - path[i][1]) }));
-  const total = segs.reduce((n, s) => n + s.len, 0) || 1;
-  let dist = f * total;
-  for (const s of segs) {
-    if (dist <= s.len || s === segs[segs.length - 1]) {
-      const t = s.len ? Math.min(1, dist / s.len) : 1;
-      const axis: "x" | "y" = Math.abs(s.b[0] - s.a[0]) >= Math.abs(s.b[1] - s.a[1]) ? "x" : "y";
-      const dir = axis === "x" ? Math.sign(s.b[0] - s.a[0]) || 1 : Math.sign(s.b[1] - s.a[1]) || 1;
-      return { p: [s.a[0] + (s.b[0] - s.a[0]) * t, s.a[1] + (s.b[1] - s.a[1]) * t] as [number, number], axis, dir };
-    }
-    dist -= s.len;
-  }
-  return { p: path[path.length - 1], axis: "x" as const, dir: 1 };
-}
-const ease = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+import { ACTIVE, BACK_D, BACK_Y, LOTS, along, ease, route } from "./layout";
+import type { Lot } from "./layout";
+import { plateInfo } from "./projection";
 
-const ACTIVE = ["running", "blocked", "awaiting_approval"];
 
 // ---------- 主元件 ----------
 export default function Park({ s, sel, onSelect, reduced }: { s: State; sel: Selection; onSelect: (x: Selection) => void; reduced: boolean }) {
@@ -432,53 +394,7 @@ function Badge({ xy, text }: { xy: [number, number]; text: string }) {
 
 function Plate({ l, s }: { l: Lot; s: State }) {
   const [px, py] = iso(l.x + l.w / 2, l.y + l.d / 2, l.h + (l.id === "hq" ? 1.7 : l.id === "checkpoint" ? 1.2 : 0.95));
-  const subs = s.tasks.filter((t) => t.kind === "subtask");
-  const here = subs.filter((t) => t.place === l.id);
-  let title = PLACE_LABEL[l.id];
-  let line = "";
-  let tone = "idle";
-  const mono = l.id in AGENTS;
-  if (mono) {
-    const a = l.id as AgentId;
-    title = AGENTS[a].cli;
-    const active = here.filter((t) => ACTIVE.includes(t.status));
-    const workers = active.reduce((n, t) => n + (t.subagents.length ? t.subagents.filter((x) => !x.done).length : 1), 0);
-    const done = subs.filter((t) => t.agent === a && t.accepted).length;
-    if (active.some((t) => t.status === "awaiting_approval")) { line = "等你核准"; tone = "blocked"; }
-    else if (active.some((t) => t.status === "blocked")) { line = "受阻"; tone = "failed"; }
-    else if (active.length) { line = `${workers} 位工作中`; tone = "running"; }
-    else line = done ? `已驗收 ${done}` : "閒置";
-  } else if (l.id === "hq") {
-    title = "指揮總部";
-    const st = s.project?.state;
-    line = st === "planning" ? "規劃中" : st === "awaiting" ? "等你決定" : st === "running" ? "調度中" : st === "delivered" ? "已交付" : "待命";
-    tone = st === "planning" || st === "running" ? "running" : st === "awaiting" ? "blocked" : st === "delivered" ? "done" : "idle";
-  } else if (l.id === "checkpoint") {
-    const n = s.approvals.filter((a) => a.resolved === undefined).length;
-    line = n ? `${n} 件待核准` : "通行";
-    tone = n ? "blocked" : "idle";
-  } else if (l.id === "queue") {
-    title = "任務倉庫";
-    const q = here.filter((t) => t.status === "queued");
-    const ready = q.filter((t) => t.deps.every((d) => s.tasks.find((x) => x.id === d)?.accepted)).length;
-    line = q.length ? `可派 ${ready}，等依賴 ${q.length - ready}` : "空";
-    tone = q.length ? "queued" : "idle";
-  } else if (l.id === "qa") {
-    const all = s.tasks.filter((t) => t.place === "qa");
-    const f = all.some((t) => t.failure && t.status !== "completed");
-    const r = all.filter((t) => t.status === "reviewing").length;
-    line = f ? "未通過，退回" : r ? `審查 ${r} 箱` : "空";
-    tone = f ? "failed" : r ? "review" : "idle";
-  } else if (l.id === "assembly") {
-    const integ = s.tasks.find((t) => t.id === "T-501");
-    const merging = integ && ACTIVE.includes(integ.status) && integ.place === "assembly";
-    const total = Math.max(0, subs.length - 1);
-    line = merging ? "合併中" : integ?.accepted ? "已完成" : `已到 ${here.length} / ${total}`;
-    tone = merging ? "running" : integ?.accepted ? "done" : here.length ? "queued" : "idle";
-  } else if (l.id === "delivery") {
-    line = s.project?.state === "delivered" ? "已送達" : "等待成品";
-    tone = s.project?.state === "delivered" ? "done" : "idle";
-  }
+  const { title, line, tone, mono } = plateInfo(l, s);
   const width = Math.max(62, (mono ? title.length * 7.4 : title.length * 12) + 22, line.length * 10.5 + 30);
   return (
     <g transform={`translate(${px} ${py - 18})`} pointerEvents="none">

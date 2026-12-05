@@ -1,7 +1,7 @@
 import "./orqy.css";
 import { getToken } from "../api";
 import type { JSX } from "react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Inspector from "./Inspector";
 import { MockGenerator, SAMPLE_PROMPTS } from "./mock";
 import type { EventType } from "./model";
@@ -15,10 +15,17 @@ import { LiveSource, liveActions } from "./live";
 import type { LiveStatus } from "./live";
 import { I, SourceCtx, describe } from "./ui";
 import { ConversationView, DagView, DeveloperView, TrackingView } from "./views";
+import { hasWebGL } from "./world3d/webgl";
+
+// 3D 世界另外成一包，沒開 3D 的人不用下載 three.js
+const World3D = lazy(() => import("./world3d/World3D"));
+const WORLD_KEY = "orqy_world_v1";
 
 // 單一事件來源：Mock Event Generator → Store → 所有檢視。換成真實後端時只換掉 generator。
 const store = new Store();
 const mock = new MockGenerator(store);
+// ?debug：把 store 交給主控台與自動化測試（壓力測試用）
+if (typeof window !== "undefined" && new URLSearchParams(location.search).has("debug")) (window as unknown as { __orqy?: unknown }).__orqy = { store, mock };
 const token = () => getToken();
 const liveSrc = new LiveSource(store, token);
 const liveAct = liveActions(token);
@@ -48,6 +55,10 @@ export default function OrqyApp() {
   const [view, setView] = useState<View>("world");
   const [reduced, setReduced] = useReducedMotion();
   const [toast, setToast] = useState<string | null>(null);
+  const [want3d, setWant3d] = useState(() => { try { return localStorage.getItem(WORLD_KEY) !== "2d"; } catch { return true; } });
+  const [fail3d, setFail3d] = useState<string | null>(() => (hasWebGL() ? null : "這台裝置不支援 WebGL"));
+  const use3d = want3d && !fail3d;
+  const pick3d = (on: boolean) => { setWant3d(on); if (on) setFail3d(hasWebGL() ? null : "這台裝置不支援 WebGL"); try { localStorage.setItem(WORLD_KEY, on ? "3d" : "2d"); } catch { /* ignore */ } };
   const [mode, setMode] = useState<"demo" | "live">("demo");
   const [, setLiveTick] = useState(0);
   useEffect(() => { liveSrc.onStatus(() => setLiveTick((n) => n + 1)); }, []);
@@ -158,7 +169,16 @@ export default function OrqyApp() {
         <section className="oq-view" aria-label={VIEWS.find((v) => v[0] === view)![1]}>
           {view === "world" && (
             <div className="oq-world">
-              <Park s={s} sel={sel} onSelect={setSel} reduced={reduced} />
+              {use3d
+                ? <Suspense fallback={<Park s={s} sel={sel} onSelect={setSel} reduced={reduced} />}>
+                    <World3D s={s} sel={sel} onSelect={setSel} reduced={reduced} onFail={(why) => setFail3d(why)} />
+                  </Suspense>
+                : <Park s={s} sel={sel} onSelect={setSel} reduced={reduced} />}
+              <div className="oq-world-switch" role="group" aria-label="世界檢視">
+                <button aria-pressed={!use3d} onClick={() => pick3d(false)}>2D</button>
+                <button aria-pressed={use3d} onClick={() => pick3d(true)}>3D</button>
+              </div>
+              {want3d && fail3d && <div className="oq-world-note" role="status">3D 無法使用，已改用 2D：{fail3d}</div>}
               {!p && mode === "demo" && <StartCard onStart={(t) => run(t)} />}
               {!p && mode === "live" && <LiveEmpty status={liveSrc.status} />}
               <Legend />
