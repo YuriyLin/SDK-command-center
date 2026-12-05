@@ -2,9 +2,12 @@
 // 這裡的後端是 Mock Event Generator；換成真實的 /ws/live 時，這個檔案不用改）。
 
 import type { AgentId, Approval, ChatMsg, Connection, Milestone, OrqyEvent, PlaceId, Project, Task, Transfer } from "./model";
-import { AGENTS, PLACE_LABEL } from "./model";
+import type { InterventionKind } from "./model";
+import { AGENTS, INTERVENTION_LABEL, PLACE_LABEL } from "./model";
 
 const ARCHIVE_KEY = "orqy_tracking_v1";
+/** 畫面保留的事件數（Agent Inspection、瓶頸分析都讀這裡；更早的請用重播） */
+export const EVENT_CAP = 2000;
 
 export interface State {
   clock: number;
@@ -32,7 +35,13 @@ const TRAVEL: Record<Transfer["kind"], number> = {
 };
 
 export class Store {
-  s: State = empty(loadArchive());
+  /** persist=false：重播、檢視舊專案用的暫時 Store，不讀也不寫 localStorage */
+  s: State;
+  private persistent: boolean;
+  constructor(opts: { persist?: boolean } = {}) {
+    this.persistent = opts.persist !== false;
+    this.s = empty(this.persistent ? loadArchive() : []);
+  }
   private seen = new Set<string>();
   private listeners = new Set<() => void>();
   private seq = 0;
@@ -44,6 +53,7 @@ export class Store {
     this.persist(true);
     this.s = empty(this.s.archive);
     this.seen.clear();
+    this.seq = 0; // 里程碑與訊息的 id 從頭編，重播往回拖才會得到一樣的狀態
     this.notify();
   }
 
@@ -166,7 +176,7 @@ export class Store {
           this.milestone({ title: "專案受阻", summary: p.reason ?? "", who: "總部", check: "pending", limits: p.needs ? [`需要：${p.needs}`] : undefined }, now);
         } else if (t) {
           t.status = p.approval ? "awaiting_approval" : "blocked";
-          t.blockedReason = p.reason;
+          t.blockedReason = p.reason; t.blockedAt = now;
           log(t, `${p.approval ? "等待核准" : "受阻"}：${p.reason}`);
         }
         break;
@@ -181,7 +191,7 @@ export class Store {
       case "approval.requested": {
         if (p.kind === "tool_permission") {
           // agent 執行工具前要的權限（在 Agent Orchestrator 裡核准），不是要你拍板的決定事項
-          if (t) { t.status = "awaiting_approval"; t.blockedReason = `等工具核准：${p.question}`; log(t, `等工具核准：${p.question}`); }
+          if (t) { t.status = "awaiting_approval"; t.blockedReason = `等工具核准：${p.question}`; t.blockedAt = now; log(t, `等工具核准：${p.question}`); }
           break;
         }
         const a: Approval = {
@@ -235,33 +245,52 @@ export class Store {
         }
         break;
       case "review.failed":
-        if (t) { t.failure = p.reason; t.place = "qa"; log(t, `審查未通過：${p.reason}`); }
+        if (t) { t.failure = p.reason; t.reviewer = p.reviewer ?? t.reviewer; if (!real) t.place = "qa"; log(t, `審查未通過：${p.reason}`); }
+        this.markReviewer(p.reviewer_delegation_id, e.task_id);
         if (this.s.project) this.s.project.revisions++;
-        this.milestone({ title: "品檢未通過，退回修正", summary: `${t?.title}：${p.reason}`, who: `審查員（${AGENTS[p.reviewer as AgentId]?.name}）`, check: "failed", taskId: e.task_id, evidence: p.evidence }, now);
+        // quiet：同一個審查結論已經有 milestone.recorded，不要再記一筆
+        if (!p.quiet) this.milestone({ title: "品檢未通過，退回修正", summary: `${t?.title}：${p.reason}`, who: `審查員（${AGENTS[p.reviewer as AgentId]?.name ?? p.reviewer}）`, check: "failed", taskId: e.task_id, evidence: p.evidence }, now);
         break;
       case "revision.requested":
         if (t) { t.status = "revision"; t.place = "road"; move("revision", "qa", t.agent!, [t.id]); log(t, `退回 ${AGENTS[t.agent!].name}：${p.instructions}`); }
         break;
       case "review.passed":
         if (t) {
-          t.accepted = true; t.status = "completed"; t.failure = undefined; t.place = "qa";
-          log(t, "通過獨立驗收");
+          t.accepted = true; t.acceptedAt = now; t.status = "completed"; t.failure = undefined; t.reviewer = p.reviewer ?? t.reviewer;
+          if (!real) t.place = "qa";
+          log(t, `通過獨立驗收（${AGENTS[p.reviewer as AgentId]?.name ?? p.reviewer}${p.reviewer_delegation_id ? `，${p.reviewer_delegation_id}` : ""}）`);
           const parent = t.parentId ? this.task(t.parentId) : undefined;
-          this.milestone({
+          if (!p.quiet) this.milestone({
             title: t.kind === "feature" ? "整合版本通過最終審查" : `完成：${t.title}`, summary: p.summary,
-            who: `${AGENTS[t.agent!].name} 實作，${AGENTS[p.reviewer as AgentId].name} 驗收${parent ? `（${parent.title}）` : ""}`,
+            who: `${t.agent ? AGENTS[t.agent]?.name ?? t.agent : "agent"} 實作，${AGENTS[p.reviewer as AgentId]?.name ?? p.reviewer} 驗收${parent && parent.id !== this.s.project?.id ? `（${parent.title}）` : ""}`,
             check: "passed", evidence: p.evidence, limits: p.limits, taskId: t.id,
           }, now);
         }
+        this.markReviewer(p.reviewer_delegation_id, e.task_id);
         break;
-      case "milestone.recorded":
+      case "milestone.recorded": {
+        const ids: string[] = Array.isArray(p.task_ids) ? p.task_ids : [];
         this.milestone({
-          title: p.title, summary: p.summary, who: p.actor ?? "總管", taskId: e.task_id && e.task_id !== e.project_id ? e.task_id : undefined,
+          title: p.title, summary: p.summary, who: p.actor ?? "總管",
+          taskId: e.task_id && e.task_id !== e.project_id ? e.task_id : ids[0], taskIds: ids.length ? ids : undefined,
           check: p.check === "passed" ? "passed" : p.check === "failed" ? "failed" : "info",
           evidence: p.evidence?.length ? p.evidence : undefined,
           limits: [...(p.limits ?? []), ...(p.check === "unverified" ? ["尚未驗證"] : p.check === "partial" ? ["部分驗證"] : [])].filter(Boolean),
         }, now);
         break;
+      }
+      case "intervention.recorded": {
+        // 介入只是「你送出了指令」，不改任務狀態；狀態等後續的真實事件
+        const label = INTERVENTION_LABEL[p.action as InterventionKind] ?? p.action;
+        const failed = (p.steps ?? []).filter((x: any) => !x.ok).map((x: any) => `${x.step}：${x.error ?? "失敗"}`);
+        log(t, `你介入：${label}${p.note ? `「${p.note}」` : ""}${p.ok ? "" : "（沒有送達）"}`);
+        this.milestone({
+          title: `你介入：${label}${t ? ` ${t.id}` : ""}`, summary: p.note || (p.ok ? "指令已送出，等待 agent 回應" : "指令沒有送達"),
+          who: p.actor ?? "你", check: p.ok ? "info" : "failed", taskId: e.task_id ?? undefined, intervention: true,
+          limits: failed.length ? failed : undefined,
+        }, now);
+        break;
+      }
       case "artifact.transferred":
         if (t) { t.place = "road"; move("artifact", p.from, p.to, [t.id]); log(t, `成果送往${PLACE_LABEL[p.to as PlaceId]}`); }
         break;
@@ -291,7 +320,7 @@ export class Store {
 
   private pushLog(e: OrqyEvent) {
     this.s.events.unshift(e);
-    if (this.s.events.length > 600) this.s.events.length = 600;
+    if (this.s.events.length > EVENT_CAP) this.s.events.length = EVENT_CAP;
   }
 
   /** 真實專案沒有「功能」層級，子任務都掛在以專案命名的一個功能底下，讓任務圖有一列可以放 */
@@ -304,6 +333,13 @@ export class Store {
       });
     }
     return projectId;
+  }
+
+  /** 審查員自己的委派：標成「審查」，不算進交付物的進度分母 */
+  private markReviewer(reviewerId: string | undefined, reviewed: string | undefined) {
+    const r = reviewerId ? this.task(reviewerId) : undefined;
+    if (!r || !reviewed) return;
+    r.reviewOf = [...new Set([...(r.reviewOf ?? []), reviewed])];
   }
 
   private resolveProjectBlock(now: number, how: string) {
@@ -320,7 +356,7 @@ export class Store {
   /** 持久化追蹤：專案與里程碑寫進 localStorage，重新整理後仍在「追蹤」頁 */
   persist(final = false) {
     const p = this.s.project;
-    if (!p) return;
+    if (!p || !this.persistent) return;
     const snap: Project = JSON.parse(JSON.stringify(p));
     snap.rollup = this.s.tasks.filter((t) => t.kind === "subtask").map((t) => ({
       id: t.id, title: t.title, agent: t.agent, status: t.status, accepted: t.accepted, attempts: t.attempts,
@@ -332,6 +368,7 @@ export class Store {
   }
 
   clearArchive() {
+    if (!this.persistent) return;
     this.s.archive = this.s.project ? this.s.archive.filter((x) => x.id === this.s.project!.id) : [];
     try { localStorage.setItem(ARCHIVE_KEY, JSON.stringify(this.s.archive)); } catch { /* 略過 */ }
     this.notify();

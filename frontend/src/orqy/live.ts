@@ -1,7 +1,7 @@
 // 真實事件來源：連到後端的 /ws/orqy，把 ORQY 事件交給同一個 Store。
 // 斷線後用最後的 seq 補齊；重新整理後從 seq 0 重播就能恢復狀態。畫面不依賴動畫是否播完。
 
-import type { OrqyEvent } from "./model";
+import type { Actions, OrqyEvent } from "./model";
 import type { Store } from "./store";
 
 export type LiveStatus = "idle" | "connecting" | "syncing" | "live" | "offline" | "unavailable";
@@ -116,9 +116,26 @@ function defaultUrl(after: number, token: string) {
   return `${proto}://${location.host}/ws/orqy?token=${encodeURIComponent(token)}&after=${after}`;
 }
 
-/** 真實模式的人工操作：核准、決定都走後端 API，後端會把決定送回總管 */
-export function liveActions(token: () => string, fetchFn: typeof fetch = fetch) {
+/** 真實模式的人工操作：核准、決定、介入都走後端 API，後端會把決定與介入送到 Orchestrator */
+export function liveActions(token: () => string, projectId: () => string | undefined, fetchFn: typeof fetch = fetch): Actions {
   return {
+    async intervene({ action, taskId, note = "" }) {
+      const pid = projectId();
+      if (!pid) return { ok: false, message: "目前沒有真實專案" };
+      try {
+        const r = await fetchFn("/api/orqy/intervene", {
+          method: "POST", headers: { "Content-Type": "application/json", "X-CC-Token": token() },
+          body: JSON.stringify({ action, project_id: pid, task_id: taskId, note }),
+        });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) return { ok: false, message: `後端拒絕：${body.detail ?? `HTTP ${r.status}`}` };
+        const steps: { step: string; ok: boolean; error?: string }[] = body.steps ?? [];
+        const text = steps.map((x) => `${x.step}${x.ok ? "：已送出" : `：失敗（${x.error ?? "未知"}）`}`).join("；");
+        return { ok: !!body.ok, message: body.ok ? `${text}。狀態會在 agent 回應後更新。` : `沒有完全送達：${text}` };
+      } catch (e) {
+        return { ok: false, message: `連不到後端：${e instanceof Error ? e.message : String(e)}` };
+      }
+    },
     resolveApproval(id: string, choice: number) {
       void fetchFn(`/api/tracker/decisions/${encodeURIComponent(id)}/resolve`, {
         method: "POST", headers: { "Content-Type": "application/json", "X-CC-Token": token() },
@@ -126,4 +143,43 @@ export function liveActions(token: () => string, fetchFn: typeof fetch = fetch) 
       });
     },
   };
+}
+
+/** 後端事件紀錄裡的專案（追蹤頁的持久化清單） */
+export interface RemoteProject {
+  project_id: string; title: string; state: "running" | "delivered" | "failed"; created_at: number; last_at: number;
+  events: number; subtasks: number; accepted: number;
+}
+
+export async function fetchProjects(token: () => string, fetchFn: typeof fetch = fetch): Promise<RemoteProject[]> {
+  const r = await fetchFn("/api/orqy/projects", { headers: { "X-CC-Token": token() } });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return (await r.json()).projects ?? [];
+}
+
+/** 一個專案的全部事件（分頁讀完）。重播與「打開舊專案」都用這個 */
+export async function fetchProjectEvents(token: () => string, projectId: string, fetchFn: typeof fetch = fetch): Promise<OrqyEvent[]> {
+  const out: OrqyEvent[] = [];
+  let after = 0;
+  for (;;) {
+    const r = await fetchFn(`/api/orqy/events?project_id=${encodeURIComponent(projectId)}&after=${after}&limit=5000`, { headers: { "X-CC-Token": token() } });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const body = await r.json();
+    const evs: (OrqyEvent & { seq: number })[] = body.events ?? [];
+    out.push(...evs);
+    if (evs.length < 5000) return out;
+    after = evs[evs.length - 1].seq;
+  }
+}
+
+/** AO 的對話紀錄（Agent Inspection 按需讀取，真實資料） */
+export async function fetchConversation(token: () => string, sessionId: string, fetchFn: typeof fetch = fetch): Promise<{ role: string; text: string }[]> {
+  const r = await fetchFn(`/api/ao/sessions/${encodeURIComponent(sessionId)}/conversation?limit=60`, { headers: { "X-CC-Token": token() } });
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(body.detail ?? `HTTP ${r.status}`);
+  }
+  const body = await r.json();
+  const msgs: any[] = body.messages ?? [];
+  return msgs.map((m) => ({ role: String(m.role ?? m.author ?? "?"), text: typeof m.text === "string" ? m.text : typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? m).slice(0, 2000) }));
 }
