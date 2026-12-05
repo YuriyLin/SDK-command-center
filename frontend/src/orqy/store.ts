@@ -86,8 +86,17 @@ export class Store {
     const t = e.task_id ? this.task(e.task_id) : undefined;
     const now = e.timestamp;
     const log = (task: Task | undefined, text: string) => task?.logs.push({ at: now, text });
-    const move = (kind: Transfer["kind"], from: PlaceId, to: PlaceId, cargo: string[]) =>
+    const move = (kind: Transfer["kind"], from: PlaceId, to: PlaceId, cargo: string[]) => {
+      // 同一個貨箱又有新的一趟（突發、重試）：舊的那趟作廢，貨箱只看最新的一趟，抵達時才不會被舊的一趟拉回去
+      if (cargo.length) {
+        this.s.transfers = this.s.transfers.flatMap((x) => {
+          if (!x.cargo.some((c) => cargo.includes(c))) return [x];
+          const rest = x.cargo.filter((c) => !cargo.includes(c));
+          return rest.length ? [{ ...x, cargo: rest }] : [];
+        });
+      }
       this.s.transfers.push({ id: `tr-${e.event_id}`, kind, from, to, cargo, t0: now, dur: TRAVEL[kind] });
+    };
     const projectScope = p.scope === "project";
 
     switch (e.type) {

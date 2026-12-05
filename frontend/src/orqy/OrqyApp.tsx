@@ -8,7 +8,8 @@ import type { EventType } from "./model";
 import type { Actions } from "./model";
 import { AGENTS, PHASES, fmtClock } from "./model";
 import type { Selection } from "./Park";
-import Park, { LogoMark } from "./Park";
+import { LogoMark } from "./Park";
+import WorldStage from "./WorldStage";
 import type { State } from "./store";
 import { Store } from "./store";
 import { LiveSource, liveActions } from "./live";
@@ -158,7 +159,7 @@ export default function OrqyApp() {
         <section className="oq-view" aria-label={VIEWS.find((v) => v[0] === view)![1]}>
           {view === "world" && (
             <div className="oq-world">
-              <Park s={s} sel={sel} onSelect={setSel} reduced={reduced} />
+              <WorldStage s={s} sel={sel} onSelect={setSel} reduced={reduced} canStress={mode === "demo"} onStress={() => { mock.reset(); setSel(null); }} store={store} />
               {!p && mode === "demo" && <StartCard onStart={(t) => run(t)} />}
               {!p && mode === "live" && <LiveEmpty status={liveSrc.status} />}
               <Legend />
