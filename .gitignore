@@ -18,3 +18,4 @@ venv/
 # node
 node_modules/
 frontend/dist/
+*.tsbuildinfo
