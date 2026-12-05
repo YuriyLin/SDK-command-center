@@ -2,12 +2,13 @@
 
 本機的 AI Agent 可視化指揮中心：一個畫面就能派工給 Antigravity、Claude Code、Codex、Hermes（之後加上 opencode 和 ChatGPT Dot），看即時進度、收產出。
 
-> 目前進度：**第 2 步 後端 MVP** 完成。前端是第 3 步。架構見 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+> 目前進度：**第 3 步 前端** 完成（後端 + 單一畫面介面）。第 4 步是 opencode 和 Dot。架構見 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 需求
 
 - Windows 10/11（macOS、Linux 也可以）
 - Python 3.11 以上
+- Node.js 20 以上（只有建置前端時需要）
 - 已安裝並登入的 agent CLI：`agy`、`claude`、`codex`、`hermes`（沒裝的會在 `/api/agents` 顯示為不可用）
 
 ## 安裝與啟動（PowerShell）
@@ -20,10 +21,26 @@ cd backend
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-python -m app                     # 開在 http://127.0.0.1:8700
+cd ..\frontend
+npm install
+npm run build                     # 產生 frontend/dist，後端會自動提供
+cd ..\backend
+python -m app                     # 打開 http://127.0.0.1:8700
 ```
 
-API 文件：<http://127.0.0.1:8700/docs>
+第一次開啟會要你輸入 `.env` 裡的 `CC_TOKEN`。API 文件：<http://127.0.0.1:8700/docs>
+
+> ⚠️ 請從一般的 PowerShell 視窗啟動後端。如果從 Claude Code 等 agent 的工作階段裡啟動，子行程會繼承那個工作階段的權限限制，例如 Claude Code 的寫檔會被擋。
+
+## 介面
+
+一個畫面分三欄：
+
+- **派工**：選 agent、寫任務、選權限（唯讀／可改檔／完全放行）、工作資料夾、MCP 工具；下方是一鍵執行的自動化腳本。
+- **任務**：所有任務的即時狀態、最新動態、耗時，可依狀態和 agent 篩選。
+- **詳情**：進度時間軸（訊息、工具呼叫可展開、檔案變更、原始紀錄）、結果（可複製）、產出檔案（開啟／下載）、停止和追問。
+
+開發前端時可以用 `npm run dev`（http://localhost:5173，會把 API 轉給 8700 埠的後端）。
 
 ## 試用（PowerShell）
 
