@@ -116,7 +116,7 @@ function TaskView({ s, t, onSelect, mock, sub }: { s: State; t: Task; onSelect: 
         <div className="oq-kp"><div className="oq-bar-lg"><span style={{ width: `${(kp.done / kp.total) * 100}%` }} /></div><span className="oq-quiet">{kp.label} {kp.done}/{kp.total}</span></div>
       )}
       {t.blockedReason && (t.status === "blocked" || t.status === "awaiting_approval") && <div className="oq-note warn">{t.blockedReason}</div>}
-      {t.failure && t.status !== "completed" && <div className="oq-note bad">審查未通過：{t.failure}</div>}
+      {t.failure && t.status !== "completed" && <div className="oq-note bad">{t.status === "failed" ? "失敗" : "審查未通過"}：{t.failure}</div>}
       {t.error && <div className="oq-note bad" role="alert">Agent 錯誤：{t.error}</div>}
       {approval && (
         <div className="oq-decision">

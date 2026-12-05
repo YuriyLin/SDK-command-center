@@ -254,3 +254,16 @@ describe("人工介入", () => {
     expect(m.limits).toEqual(["結束 worker session：沒有可送達的 session"]);
   });
 });
+
+describe("真實模式：事件紀錄裡有好幾個專案", () => {
+  it("Agent Inspection 與瓶頸只看目前的專案", () => {
+    const st = new Store({ persist: false });
+    for (const e of normalize(events("real-run.ndjson"))) st.apply(e);
+    for (const e of normalize(events("stage-c-synthetic.ndjson"))) st.apply({ ...e, timestamp: e.timestamp + 10_000_000 });
+    expect(st.s.project!.id).toBe("tt_c01");
+    const ids = deriveSessions(st.s).map((x) => x.id);
+    expect(ids.some((x) => x.startsWith("orqy-real-run"))).toBe(false);
+    expect(ids).toEqual(["sandbox-1", "sandbox-2", "sandbox-3"]);
+    expect(analyze(st.s).items.some((x) => x.sessionId?.startsWith("orqy-real-run"))).toBe(false);
+  });
+});
