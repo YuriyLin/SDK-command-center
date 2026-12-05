@@ -18,7 +18,7 @@
 |---|---|---|
 | 1 | 真實專案清單來自後端、重整後仍在，打開舊專案能重建里程碑 | pytest：`/api/orqy/projects` 用階段 A 真實錄製回放；vitest：用真實 fixture 重建的里程碑與委派明細 |
 | 2 | Inspection 列出真實錄製裡的 5 個 session，含總管 session 的 401 錯誤與工具核准 | vitest 用 `real-run.ndjson` |
-| 3 | 真實錄製的瓶頸結果正確且有證據：3 個子任務「回報完成但沒有獨立驗收」、總管 401 重試、依賴資料缺口 | vitest 用 `real-run.ndjson` |
+| 3 | 真實錄製的瓶頸結果正確且有證據：2 個交付子任務「回報完成但沒有獨立驗收」（審查員自己的委派不算交付物）、總管 401 重試、依賴與審查綁定的資料缺口 | vitest 用 `real-run.ndjson` |
 | 4 | 介入 API：停止會 kill 對應 worker、重試會傳訊息給總管、AO 失敗時記成失敗事件；介入不改任務狀態 | pytest（fake AO）＋ vitest（store） |
 | 5 | 重播：跳到第 i 個事件的狀態 = 從頭依序套用到 i；往回拖也一致；重播不寫入 localStorage | vitest |
 | 6 | 依賴與審查綁定：不合規則的呼叫被拒；只有獨立審查通過才驗收 | pytest |
