@@ -88,6 +88,8 @@ class MilestoneIn(BaseModel):
     actor: str = "總管"
     stage: str | None = None
     next_step: str | None = None
+    delegation_ids: list[str] = Field(default=[], description="這個里程碑屬於哪些子任務（委派 id）")
+    reviewer_delegation_id: str | None = Field(default=None, description="做獨立審查的委派 id（必須是另一個已完成的委派）")
 
 
 class DecisionIn(BaseModel):
@@ -120,6 +122,7 @@ class DelegationIn(BaseModel):
     role: str = ""
     brief: str = Field(min_length=1)
     session_id: str | None = None
+    depends_on: list[str] = Field(default=[], description="要等哪些委派完成才能開始（同一個任務的委派 id）")
     actor: str = "總管"
 
 
@@ -326,7 +329,23 @@ class Tracker:
         self._require_open(task)
         if m.check == Check.passed and not [e for e in m.evidence if e.strip()]:
             raise TrackerError("里程碑標成 passed（已驗收）必須附上證據（evidence）；還沒驗證請用 unverified")
-        event = self._emit(task_id, "milestone", m.model_dump(exclude={"stage", "next_step"}))
+        linked = [self._own_delegation(task_id, d) for d in dict.fromkeys(m.delegation_ids)]
+        body = m.model_dump(exclude={"stage", "next_step"})
+        if m.reviewer_delegation_id:
+            if not linked:
+                raise TrackerError("有審查者時必須用 delegation_ids 指出審查的是哪些子任務")
+            rev = self._own_delegation(task_id, m.reviewer_delegation_id)
+            if rev["id"] in {d["id"] for d in linked}:
+                raise TrackerError("審查者不能審查自己的委派")
+            if rev.get("session_id") and rev["session_id"] in {d.get("session_id") for d in linked}:
+                raise TrackerError("審查者和被審查的委派是同一個 session，不算獨立審查")
+            if rev["status"] != "done":
+                raise TrackerError("審查者的委派還沒完成（status 不是 done），不能當驗收依據")
+            if m.check not in (Check.passed, Check.failed):
+                raise TrackerError("有審查者的里程碑，check 必須是 passed 或 failed")
+            body["reviewer_agent"] = rev["agent"]
+        body["delegation_agents"] = {d["id"]: d["agent"] for d in linked}
+        event = self._emit(task_id, "milestone", body)
         if m.stage is not None or m.next_step is not None:
             if m.stage is not None:
                 task["stage"] = m.stage
@@ -382,15 +401,26 @@ class Tracker:
         return item
 
     # ---------- 委派 ----------
+    def _own_delegation(self, task_id: str, delegation_id: str) -> dict:
+        try:
+            item = self._get_item(delegation_id, "delegation")
+        except TrackerError:
+            raise TrackerError(f"找不到委派 {delegation_id}") from None
+        if item["task_id"] != task_id:
+            raise TrackerError(f"委派 {delegation_id} 不屬於任務 {task_id}")
+        return item
+
     def add_delegation(self, task_id: str, d: DelegationIn) -> dict:
         task = self._task_row(task_id)
         self._require_open(task)
+        for dep in dict.fromkeys(d.depends_on):
+            self._own_delegation(task_id, dep)
         item = self._put_item({"id": _id("dlg"), "task_id": task_id, "status": "running",
                                **d.model_dump(exclude={"actor"})}, "delegation")
         self._emit(task_id, "delegated", {"title": f"委派給 {d.role or d.agent}", "summary": d.brief,
                                           "delegation_id": item["id"], "agent": d.agent, "role": d.role,
                                           "session_id": d.session_id, "status": item["status"],
-                                          "actor": d.actor})
+                                          "depends_on": list(dict.fromkeys(d.depends_on)), "actor": d.actor})
         return item
 
     def update_delegation(self, delegation_id: str, u: DelegationUpdate, quiet: bool = False) -> dict:
