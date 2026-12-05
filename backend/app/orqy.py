@@ -263,8 +263,12 @@ class Translator:
         self.log.set_state(f"pending:{ao_pid}", [])
         out = []
         for e in pending:
-            link = self._link(e["session_id"]) if e.get("session_id") else None
-            out.append({**e, "project_id": tracker_pid, "task_id": e.get("task_id") or (link or {}).get("id")})
+            sid = e.get("session_id")
+            link = self._link(sid) if sid else None
+            pid = (link or {}).get("task_id") or (self.log.get_state(f"sproj:{sid}") if sid else None) or tracker_pid
+            if sid and not self.log.get_state(f"sproj:{sid}"):
+                self.log.set_state(f"sproj:{sid}", pid)
+            out.append({**e, "project_id": pid, "task_id": e.get("task_id") or (link or {}).get("id")})
         return out
 
     def _route(self, ao_pid: str | None, sid: str, events: list[dict]) -> list[dict]:
@@ -274,8 +278,13 @@ class Translator:
         out: list[dict] = []
         if link and ao_pid:
             out += self._map_project(ao_pid, link["task_id"])
-        tracker_pid = link["task_id"] if link else (self.log.get_state(f"aoproj:{ao_pid}") if ao_pid else None)
+        # 優先順序：委派的追蹤專案 → 這個 session 第一次出現時的追蹤專案 → AO 專案目前對應的追蹤專案。
+        # session 的專案一旦決定就不變：同一個 AO 專案之後開了新的追蹤任務，舊總管的事件也不會跑到新專案
+        tracker_pid = (link["task_id"] if link else None) or self.log.get_state(f"sproj:{sid}") \
+            or (self.log.get_state(f"aoproj:{ao_pid}") if ao_pid else None)
         if tracker_pid:
+            if not self.log.get_state(f"sproj:{sid}"):
+                self.log.set_state(f"sproj:{sid}", tracker_pid)
             return out + [{**e, "project_id": tracker_pid, "task_id": e.get("task_id") or (link or {}).get("id")}
                           for e in events]
         if ao_pid:
@@ -296,7 +305,7 @@ class Translator:
         if t == "session_created":
             if self.log.get_state(f"sess:{sid}"):
                 return []
-            self.log.set_state(f"sess:{sid}", {"ao_project": pid})
+            self.log.set_state(f"sess:{sid}", {"ao_project": pid, "ts": ts})
             return self._route(pid, sid, [ev(f"ao:{seq}", "agent.started", ts, None, None, sid, ao_project=pid)])
         if t == "session_updated" and payload.get("isTerminated") and not self.log.get_state(f"term:{sid}"):
             self.log.set_state(f"term:{sid}", True)
@@ -308,12 +317,18 @@ class Translator:
         """AO 對話裡的 activities（Relay 在 session 等待輸入、停下時讀回來）：
         provider.failure → agent.error；權限核准 → approval.requested / approval.resolved（kind=tool_permission）。"""
         sid, ao_pid = msg["session_id"], msg.get("project_id")
+        sess = self.log.get_state(f"sess:{sid}")
+        if not sess and not self._link(sid):
+            return []  # 沒看過它啟動、也沒有委派連到它的 session：不知道屬於哪個專案，不猜
+        first_seen = (sess or {}).get("ts")
         events = []
         for a in msg.get("activities") or []:
             aid, detail = a.get("id"), a.get("detail") or {}
             if not aid:
                 continue
             at = _iso_ts(a.get("createdAt")) or ts
+            if first_seen and at < first_seen - 5:
+                continue  # 比這個 session 第一次出現還早的 activity（例如舊對話留下的）
             if detail.get("event") == "provider.failure":
                 events.append(self._ev(f"act:{aid}", "agent.error", at, None, None, sid,
                                        category=detail.get("category"), severity=detail.get("severity"),
