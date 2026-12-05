@@ -93,9 +93,11 @@ def track_task_update(task_id: str, stage: str | None = None, next_step: str | N
 def track_milestone(task_id: str, title: str, summary: str, check: str = "unverified",
                     evidence: list[str] | None = None, findings: list[str] | None = None,
                     limits: list[str] | None = None, stage: str | None = None,
-                    next_step: str | None = None, actor: str | None = None) -> Any:
+                    next_step: str | None = None, delegation_ids: list[str] | None = None,
+                    reviewer_delegation_id: str | None = None, actor: str | None = None) -> Any:
     body = {"title": title, "summary": summary, "check": check, "evidence": evidence or [],
             "findings": findings or [], "limits": limits or [], "stage": stage, "next_step": next_step,
+            "delegation_ids": delegation_ids or [], "reviewer_delegation_id": reviewer_delegation_id,
             "actor": _actor(actor)}
     return _http("POST", f"/api/tracker/tasks/{task_id}/milestones", body)
 
@@ -120,9 +122,10 @@ def track_blocker_clear(blocker_id: str, resolution: str = "", actor: str | None
 
 
 def track_delegation(task_id: str, agent: str, brief: str, role: str = "", session_id: str | None = None,
-                     actor: str | None = None) -> Any:
+                     depends_on: list[str] | None = None, actor: str | None = None) -> Any:
     return _http("POST", f"/api/tracker/tasks/{task_id}/delegations",
-                 {"agent": agent, "brief": brief, "role": role, "session_id": session_id, "actor": _actor(actor)})
+                 {"agent": agent, "brief": brief, "role": role, "session_id": session_id,
+                  "depends_on": depends_on or [], "actor": _actor(actor)})
 
 
 def track_delegation_update(delegation_id: str, status: str | None = None, result: str | None = None,
@@ -172,12 +175,14 @@ TOOLS: dict[str, tuple[Any, str, dict]] = {
     "track_milestone": (track_milestone, (
         "記一個有意義的里程碑（不要記微小步驟）。summary 寫實際結果。"
         "check=passed 必須附 evidence；沒驗證就用 unverified。"
+        "屬於某些子任務時用 delegation_ids 指出（委派 id）；是審查結論時，reviewer_delegation_id 填審查員的委派 id"
+        "（必須是另一個已完成的委派），check 用 passed 或 failed。只有這樣子任務才算通過獨立驗收。"
     ), {
         "type": "object",
         "properties": {"task_id": _S, "title": _S, "summary": _S,
                        "check": {"type": "string", "enum": ["passed", "partial", "failed", "unverified"]},
                        "evidence": _L, "findings": _L, "limits": _L, "stage": _S, "next_step": _S,
-                       "actor": _ACTOR},
+                       "delegation_ids": _L, "reviewer_delegation_id": _S, "actor": _ACTOR},
         "required": ["task_id", "title", "summary"],
     }),
     "track_decision_request": (track_decision_request, (
@@ -196,9 +201,13 @@ TOOLS: dict[str, tuple[Any, str, dict]] = {
         "type": "object", "properties": {"blocker_id": _S, "resolution": _S, "actor": _ACTOR},
         "required": ["blocker_id"],
     }),
-    "track_delegation": (track_delegation, "派工給 worker 後立刻記錄（附 worker 的 session id 與角色）。", {
+    "track_delegation": (track_delegation, (
+        "派工給 worker 後立刻記錄（附 worker 的 session id 與角色）。"
+        "這個子任務要等其他子任務完成才能開始時，depends_on 填那些委派的 id。"
+    ), {
         "type": "object",
-        "properties": {"task_id": _S, "agent": _S, "brief": _S, "role": _S, "session_id": _S, "actor": _ACTOR},
+        "properties": {"task_id": _S, "agent": _S, "brief": _S, "role": _S, "session_id": _S,
+                       "depends_on": _L, "actor": _ACTOR},
         "required": ["task_id", "agent", "brief"],
     }),
     "track_delegation_update": (track_delegation_update, "worker 回報後寫入結果；status: running/done/failed。", {
