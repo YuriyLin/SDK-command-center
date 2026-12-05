@@ -30,7 +30,8 @@ export type EventType =
   | "subagent.spawned" | "subagent.completed"
   | "artifact.created" | "artifact.transferred"
   | "review.requested" | "review.passed" | "review.failed" | "revision.requested"
-  | "approval.requested" | "approval.resolved";
+  | "approval.requested" | "approval.resolved"
+  | "milestone.recorded" | "system.connection";
 
 export interface Subagent { id: string; name: string; done: boolean }
 
@@ -42,6 +43,8 @@ export interface Task {
   title: string;
   department: Department;
   agent: AgentId | null;
+  /** Role（職務）：同一個 Provider 可以在不同任務擔任不同 Role */
+  role?: string;
   model?: string;
   sessionId?: string;
   deps: string[];
@@ -102,6 +105,10 @@ export interface Project {
   createdAt: number;
   deliveredAt?: number;
   state: "planning" | "awaiting" | "running" | "delivered" | "interrupted";
+  /** 事件來源：模擬（Mock Event Generator）或真實後端。兩者在畫面上要分得出來 */
+  source: "mock" | "real";
+  /** 真實專案沒有固定的 7 階段，由總管回報的階段名稱 */
+  stage?: string;
   milestones: Milestone[];
   /** 委派明細（持久化時一起存，重新整理後仍可看到每個子任務最後的狀態） */
   rollup?: { id: string; title: string; agent: AgentId | null; status: TaskStatus; accepted: boolean; attempts: number }[];
@@ -118,6 +125,11 @@ export interface Transfer {
   t0: number;
   dur: number;
 }
+
+export interface Connection { connected: boolean | null; error?: string | null }
+
+/** 畫面上的人工操作。示範模式由 Mock 處理；真實模式送到後端 */
+export interface Actions { resolveApproval(id: string, choice: number): void }
 
 export interface ChatMsg {
   id: string;

@@ -241,7 +241,9 @@ class Tracker:
         with self._lock, self._db:
             self._db.execute("INSERT INTO tt_tasks(id, body, state, created_at, updated_at) VALUES(?,?,?,?,?)",
                              (task_id, json.dumps(body, ensure_ascii=False), TaskState.active.value, now, now))
-        self._emit(task_id, "created", {"title": data.title, "summary": data.goal, "actor": data.actor})
+        self._emit(task_id, "created", {"title": data.title, "summary": data.goal, "actor": data.actor,
+                                        "goal": data.goal, "scope": data.scope,
+                                        "done_criteria": data.done_criteria})
         return self.get_task(task_id)
 
     def update_task(self, task_id: str, patch: TaskPatch) -> dict:
@@ -343,7 +345,7 @@ class Tracker:
                                **d.model_dump(exclude={"actor"})}, "decision")
         self._emit(task_id, "decision_requested", {"title": d.question, "decision_id": item["id"],
                                                    "options": d.options, "recommended": d.recommended,
-                                                   "actor": d.actor})
+                                                   "context": d.context, "actor": d.actor})
         return item
 
     def resolve_decision(self, decision_id: str, r: DecisionResolve) -> dict:
@@ -386,8 +388,9 @@ class Tracker:
         item = self._put_item({"id": _id("dlg"), "task_id": task_id, "status": "running",
                                **d.model_dump(exclude={"actor"})}, "delegation")
         self._emit(task_id, "delegated", {"title": f"委派給 {d.role or d.agent}", "summary": d.brief,
-                                          "delegation_id": item["id"], "agent": d.agent,
-                                          "session_id": d.session_id, "actor": d.actor})
+                                          "delegation_id": item["id"], "agent": d.agent, "role": d.role,
+                                          "session_id": d.session_id, "status": item["status"],
+                                          "actor": d.actor})
         return item
 
     def update_delegation(self, delegation_id: str, u: DelegationUpdate, quiet: bool = False) -> dict:
@@ -407,7 +410,8 @@ class Tracker:
             self._emit(item["task_id"], "delegation_updated",
                        {"title": f"{item.get('role') or item['agent']}：{item['status']}",
                         "summary": item.get("result", ""), "delegation_id": delegation_id,
-                        "agent": item["agent"], "actor": u.actor})
+                        "agent": item["agent"], "role": item.get("role", ""), "status": item["status"],
+                        "actor": u.actor})
         elif self.on_change:
             self.on_change({"kind": "tracker_item", "task_id": item["task_id"], "item": item})
         return item

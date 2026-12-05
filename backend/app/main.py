@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -22,6 +23,7 @@ from .config import REPO_ROOT, Settings, load_settings
 from .models import Event, Task, TaskCreate
 from .store import Store
 from .tasks import TaskError, TaskManager
+from .orqy import Orqy
 from .tracker import Tracker
 
 
@@ -39,17 +41,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     tracker = Tracker(settings.data_dir / "tracker.db", on_change=hub.publish)
     ao = AOClient(settings.ao.url, settings.ao.run_file)
     relay = Relay(ao, hub, tracker)
+    orqy = Orqy(settings.data_dir / "orqy.db", tracker.find_by_session)
+    pump_task: asyncio.Task | None = None
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        nonlocal manager
+        nonlocal manager, pump_task
         hub.bind_loop(asyncio.get_running_loop())
+        orqy.hub.bind_loop(asyncio.get_running_loop())
+        pump_task = asyncio.create_task(orqy.pump(hub))
         manager = TaskManager(settings, store, bus)
         app.state.manager = manager
         if settings.ao.relay_events:
             relay.start()
         yield
         await relay.stop()
+        pump_task.cancel()
         for task_id in list(manager._running):
             await manager.cancel(task_id)
 
@@ -57,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.tracker = tracker
     app.state.hub = hub
+    app.state.orqy = orqy
 
     def check_token(token: str | None) -> None:
         if not settings.token:
@@ -164,6 +172,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pass
         finally:
             hub.unsubscribe(q)
+
+    # ---------- ORQY 事件（前端的唯一資料來源）----------
+    @app.get("/api/orqy/events", dependencies=[Depends(auth)])
+    def orqy_events(after: int = 0, limit: int = Query(default=1000, le=5000), project_id: str | None = None):
+        events = orqy.log.since(after, limit, project_id)
+        last = orqy.log.last_seq()
+        return {"events": events, "last_seq": last, "has_more": bool(events) and events[-1]["seq"] < last}
+
+    @app.get("/api/orqy/export", dependencies=[Depends(auth)])
+    def orqy_export(project_id: str | None = None):
+        # NDJSON：一行一個事件，可存成檔案當重播與測試資料
+        lines = [json.dumps(e, ensure_ascii=False) for e in orqy.log.since(0, 10_000_000, project_id)]
+        return Response("\n".join(lines) + ("\n" if lines else ""), media_type="application/x-ndjson")
+
+    @app.websocket("/ws/orqy")
+    async def ws_orqy(websocket: WebSocket, token: str | None = Query(default=None), after: int = 0):
+        try:
+            check_token(token)
+        except HTTPException:
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        q = orqy.hub.subscribe()  # 先訂閱再補齊，之間發生的事件不會漏掉；重複的用 seq 去掉
+        sent = after
+        try:
+            while True:
+                batch = orqy.log.since(sent, 1000)
+                if not batch:
+                    break
+                for e in batch:
+                    await websocket.send_json({"kind": "orqy_event", "seq": e["seq"], "event": e})
+                sent = batch[-1]["seq"]
+            await websocket.send_json({"kind": "orqy_sync", "last_seq": sent})
+            while True:
+                msg = await q.get()
+                if msg["seq"] > sent:
+                    sent = msg["seq"]
+                    await websocket.send_json(msg)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            orqy.hub.unsubscribe(q)
 
     # ---------- WebSocket ----------
     @app.websocket("/ws")
