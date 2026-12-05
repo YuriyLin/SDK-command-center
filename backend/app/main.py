@@ -15,11 +15,14 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .ao_client import AOClient
+from .bridge import LiveHub, Relay, build_router
 from .bus import EventBus
 from .config import REPO_ROOT, Settings, load_settings
 from .models import Event, Task, TaskCreate
 from .store import Store
 from .tasks import TaskError, TaskManager
+from .tracker import Tracker
 
 
 class FollowUp(BaseModel):
@@ -32,18 +35,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store.mark_interrupted()
     bus = EventBus(store)
     manager: TaskManager | None = None
+    hub = LiveHub()
+    tracker = Tracker(settings.data_dir / "tracker.db", on_change=hub.publish)
+    ao = AOClient(settings.ao.url, settings.ao.run_file)
+    relay = Relay(ao, hub, tracker)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         nonlocal manager
+        hub.bind_loop(asyncio.get_running_loop())
         manager = TaskManager(settings, store, bus)
         app.state.manager = manager
+        if settings.ao.relay_events:
+            relay.start()
         yield
+        await relay.stop()
         for task_id in list(manager._running):
             await manager.cancel(task_id)
 
     app = FastAPI(title="SDK Command Center", lifespan=lifespan)
     app.state.settings = settings
+    app.state.tracker = tracker
+    app.state.hub = hub
 
     def check_token(token: str | None) -> None:
         if not settings.token:
@@ -130,6 +143,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/scripts/{name}/run", response_model=Task, dependencies=[Depends(auth)])
     async def run_script(name: str):
         return handle(mgr().run_script, name)
+
+    # ---------- Orchestrator 橋接、團隊角色、任務追蹤 ----------
+    app.include_router(build_router(ao, tracker, relay.status, auth))
+
+    @app.websocket("/ws/live")
+    async def ws_live(websocket: WebSocket, token: str | None = Query(default=None)):
+        try:
+            check_token(token)
+        except HTTPException:
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        q = hub.subscribe()
+        try:
+            await websocket.send_json({"kind": "ao_status", **relay.status()})
+            while True:
+                await websocket.send_json(await q.get())
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            hub.unsubscribe(q)
 
     # ---------- WebSocket ----------
     @app.websocket("/ws")
