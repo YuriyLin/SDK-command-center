@@ -10,7 +10,7 @@ if kind == "antigravity":
     prompt = sys.argv[sys.argv.index("-p") + 1]
 if "SLEEP" in prompt:
     time.sleep(60)
-open("out.txt", "w").write("argv=" + json.dumps(sys.argv[1:]) + "\nprompt=" + prompt)
+open("out.txt", "w", encoding="utf-8").write("argv=" + json.dumps(sys.argv[1:]) + "\nprompt=" + prompt)
 def p(o): print(json.dumps(o), flush=True)
 if kind == "claude":
     p({"type": "system", "subtype": "init", "session_id": "sess-1", "model": "x"})
@@ -28,8 +28,11 @@ elif kind == "antigravity":
     p({"event": "step_update", "step_update": {"conversation_id": "c-1", "text_delta": "ne"}})
     p({"event": "result", "result": {"conversation_id": "c-1", "status": "SUCCESS", "response": "done: " + prompt}})
 elif kind == "hermes":
-    p({"type": "system", "session_id": "h-1"})
-    p({"type": "text", "text": "done: " + prompt})
-    p({"type": "result", "exit_code": 0})
+    # v0.21 的 -Q 模式：回覆是純文字（stdout），session 資訊在 stderr
+    if "--format" in sys.argv:
+        print("hermes: error: unrecognized arguments: --format", file=sys.stderr); sys.exit(2)
+    sys.stdout.reconfigure(encoding="utf-8")
+    print("line one\n\n  done: " + prompt, flush=True)
+    print("session_id: h-1", file=sys.stderr, flush=True)
 elif kind == "fail":
     print("boom", file=sys.stderr); sys.exit(3)

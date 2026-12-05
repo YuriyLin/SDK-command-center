@@ -69,7 +69,8 @@ class ClaudeCodeAdapter(AgentAdapter):
                     if block.get("name") in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
                         path = (block.get("input") or {}).get("file_path")
                         if path:
-                            out.append((EventType.file_change, {"path": path, "tool": block.get("name")}))
+                            # 等 tool_result 成功才回報：權限被拒時檔案根本沒寫
+                            state.extra.setdefault("pending_writes", {})[block.get("id")] = (path, block.get("name"))
             return out
 
         if t == "user":
@@ -83,7 +84,13 @@ class ClaudeCodeAdapter(AgentAdapter):
                         "is_error": bool(block.get("is_error")),
                         "output": clip(content),
                     }))
+                    pending = state.extra.get("pending_writes", {}).pop(block.get("tool_use_id"), None)
+                    if pending and not block.get("is_error"):
+                        out.append((EventType.file_change, {"path": pending[0], "tool": pending[1]}))
             return out
+
+        if t == "rate_limit_event":
+            return out  # 每回合都會送一次額度狀態，不需要顯示
 
         if t == "result":
             state.session_id = obj.get("session_id") or state.session_id

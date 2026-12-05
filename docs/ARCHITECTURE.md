@@ -14,7 +14,7 @@
 | Agent | 怎麼用程式驅動 | 進度串流 | 續接對話 | 中止 | 備註 |
 |---|---|---|---|---|---|
 | **Antigravity** | CLI：`agy -p "<任務>" --output-format stream-json`（Yuriy 用 CLI，已登入帳號，不需要 API 金鑰） | NDJSON：`init`、`step_update`（`text_delta`、工具步驟）、`result` | `--conversation <id>` | 中斷子行程 | 已知問題 [#76](https://github.com/google-antigravity/antigravity-cli/issues/76)：子行程下 stdout 可能是空的。對策：stdin 接 DEVNULL，拿不到回覆時從本機 transcript 讀回。⚠️ 官方尚未回答「本機程式呼叫 `agy -p`」是否符合帳號使用條款 |
-| **Hermes** | CLI：`hermes chat --query-file - --oneshot --format stream-json` | NDJSON：`system`、`text`、`tool_use`、`tool_result`、`result` | 尚未確認，MVP 先不支援 | 中斷子行程 | `full` 權限對應 `--yolo` |
+| **Hermes** | CLI：`hermes chat --query-file - -Q --source tool`（v0.21.1 實測沒有 `--format stream-json`） | 純文字：stdout 是最後的回覆，stderr 有 `session_id: <id>` | `--resume <id>` | 中斷子行程 | `full` 權限對應 `--yolo`；`read_only` 沒有對應的沙箱旗標 |
 | **Claude Code** | CLI：`claude -p "<任務>" --output-format stream-json --verbose --include-partial-messages`，或 Python Agent SDK | stream-json 每行一個事件（`system/init`、`assistant`、`stream_event`、`result`…） | `--resume <session_id>` | SIGINT 結束當前回合（SIGTERM 會丟掉該回合） | 無人值守加 `--permission-mode acceptEdits --permission-prompts none`；MCP 用 `--mcp-config` |
 | **Codex** | CLI：`codex exec --json --sandbox workspace-write -o <檔案> "<任務>"` | JSONL 事件：`thread.started`、`turn.*`、`item.*`（訊息、推理、指令、檔案變更、MCP 呼叫） | `codex exec resume <SESSION_ID>` | 結束子行程 | 預設唯讀沙箱；`-o` 直接寫出最後產出 |
 | **opencode** | 啟動本機 `opencode serve`，用 HTTP API 控制 | `GET /api/experimental/session/{id}/log?follow=true`（SSE） | 同一個 session 再 `POST .../prompt` | `POST /api/session/{id}/interrupt` | 建立：`POST /api/session`；派工：`POST /api/session/{id}/prompt`；差異：`GET .../diff`。⚠️ 實作前要對照 Yuriy 安裝的版本再確認一次端點 |
@@ -41,7 +41,7 @@
 │  ├─ Registry：agents / scripts / MCP servers 設定（YAML）         │
 │  └─ Adapters                                                     │
 │      ├─ AntigravityAdapter（子行程，agy -p stream-json）           │
-│      ├─ HermesAdapter（子行程，stream-json）                       │
+│      ├─ HermesAdapter（子行程，-Q 純文字）                         │
 │      ├─ ClaudeCodeAdapter（子行程，stream-json）                   │
 │      ├─ CodexAdapter（子行程，exec --json）                        │
 │      ├─ OpenCodeAdapter（HTTP + SSE 到 opencode serve）            │
