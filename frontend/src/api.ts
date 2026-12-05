@@ -13,6 +13,8 @@ export interface Task {
   mcp_servers: string[];
   session_id: string | null;
   parent_id: string | null;
+  orchestrate: boolean;
+  orchestrator_id: string | null;
   status: TaskStatus;
   result: string | null;
   error: string | null;
@@ -39,6 +41,7 @@ export interface Agent {
   label: string;
   supports_resume: boolean;
   supports_mcp: boolean;
+  supports_orchestrate: boolean;
   health: { ok: boolean; version?: string; path?: string; detail?: string };
 }
 
@@ -52,6 +55,7 @@ export interface TaskCreate {
   permission: Permission;
   mcp_servers: string[];
   title?: string | null;
+  orchestrate?: boolean;
 }
 
 export const FINISHED: TaskStatus[] = ["completed", "failed", "cancelled"];

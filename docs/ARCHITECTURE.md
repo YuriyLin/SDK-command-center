@@ -50,9 +50,9 @@
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-### 之後的「總管」模式
+### 總管模式（已實作）
 
-指揮中心的 API 之後可以包成一個 MCP 伺服器，讓任何一個 agent（例如 Antigravity）當「總管」，讓你用一句話描述目標，由 Antigravity 拆解並分派給適合的 agent。這是第 4 步之後的進階功能，MVP 先做手動派工。
+指揮中心的 API 之後可以包成一個 MCP 伺服器，讓任何一個 agent（例如 Antigravity）當「總管」，讓你用一句話描述目標，由 Antigravity 拆解並分派給適合的 agent。目前由 Claude Code 當總管（`--mcp-config` 帶入 `command-center` MCP 工具、`--allowedTools mcp__command-center`、`--append-system-prompt` 附加分派說明），不需要 Gemini API 金鑰。子任務權限不超過總管、只允許一層。
 
 ---
 

@@ -19,10 +19,21 @@ PERMISSION_FLAGS = {
 }
 
 
+ORCHESTRATOR_PROMPT = """你是「指揮中心」的總管。你可以用 command-center MCP 工具把子任務派給其他 AI agent。
+做法：
+1. 先用 list_agents 看有哪些 agent 可用。
+2. 把使用者的目標拆成彼此獨立、可平行的子任務，每個子任務的 prompt 要完整、可單獨理解（子 agent 看不到這段對話）。
+3. 依擅長分派：程式修改適合 codex 或 claude-code，研究與整理適合 hermes 或 antigravity；同類任務可以分給不同 agent 交叉比對。
+4. 用 dispatch_task 派出後，用 wait_for_tasks 等結果；失敗的可以重派或換 agent。
+5. 最後彙整所有子任務的結果，清楚回覆使用者，並註明哪些內容來自哪個 agent。
+子任務的權限不能超過你自己的權限，子任務也不能再派工。簡單的事情直接自己做，不必分派。"""
+
+
 class ClaudeCodeAdapter(AgentAdapter):
     name = "claude-code"
     label = "Claude Code"
     supports_mcp = True
+    supports_orchestrate = True
 
     def build(self, task: Task, exe: str, mcp_config: Path | None) -> RunSpec:
         argv = [exe, "-p", "--output-format", "stream-json", "--verbose"]
@@ -31,6 +42,9 @@ class ClaudeCodeAdapter(AgentAdapter):
             argv += ["--resume", task.session_id]
         if mcp_config:
             argv += ["--mcp-config", str(mcp_config)]
+        if task.orchestrate:
+            # -p 模式沒人能核准，MCP 工具要明確允許；附加總管的工作說明
+            argv += ["--allowedTools", "mcp__command-center", "--append-system-prompt", ORCHESTRATOR_PROMPT]
         argv += self.cfg.extra_args
         return RunSpec(argv=argv, stdin_text=task.prompt)
 

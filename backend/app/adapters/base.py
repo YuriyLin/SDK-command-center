@@ -65,6 +65,7 @@ class AgentAdapter(ABC):
     label: str = ""
     supports_resume: bool = True
     supports_mcp: bool = False
+    supports_orchestrate: bool = False
 
     def __init__(self, cfg: AgentConfig):
         self.cfg = cfg

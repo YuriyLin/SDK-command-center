@@ -262,3 +262,24 @@ code { font-family: var(--mono); background: var(--panel-2); padding: 1px 5px; b
   background: #2a1214; border: 1px solid #f8514988; color: #ffd7d5; padding: 10px 16px; border-radius: 8px;
   box-shadow: 0 8px 30px #0008; cursor: pointer; font-size: 13px; z-index: 10;
 }
+
+/* ---------- 總管模式 ---------- */
+.orch-toggle {
+  display: flex; gap: 10px; align-items: flex-start; margin-top: 14px; padding: 10px 12px; cursor: pointer;
+  border: 1px dashed var(--line-2); border-radius: 8px; transition: all 0.15s;
+}
+.orch-toggle input { display: none; }
+.orch-toggle strong { display: block; font-size: 13px; }
+.orch-toggle .hint { margin: 2px 0 0; display: block; }
+.orch-toggle.on { border-style: solid; border-color: var(--accent); background: #f5a5240d; }
+.orch-switch { flex: none; width: 30px; height: 17px; border-radius: 999px; background: var(--line-2); position: relative; margin-top: 2px; transition: background 0.15s; }
+.orch-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--text-2); transition: transform 0.15s; }
+.orch-toggle.on .orch-switch { background: var(--accent); }
+.orch-toggle.on .orch-switch::after { transform: translateX(13px); background: var(--accent-ink); }
+.followup-tag.boss { color: var(--accent); border-color: #f5a52466; }
+.children { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); }
+.children-head { font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
+.children ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow-y: auto; }
+.child-row { width: 100%; display: flex; align-items: center; gap: 10px; padding: 5px 6px; background: none; border: none; border-radius: 6px; text-align: left; }
+.child-row:hover { background: var(--panel-2); }
+.child-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }

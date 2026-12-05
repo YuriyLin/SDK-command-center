@@ -5,6 +5,7 @@ import { PERMISSION_LABEL, STATUS_LABEL, agentColor, clock, duration, fmtValue, 
 
 interface Props {
   task: Task | null;
+  allTasks: Task[];
   events: TaskEvent[] | undefined;
   agents: Agent[];
   onCancel: (id: string) => Promise<void>;
@@ -74,7 +75,7 @@ function toBlocks(events: TaskEvent[]): Block[] {
   return out;
 }
 
-export default function TaskDetail({ task, events, agents, onCancel, onFollowUp, onSelect, onError }: Props) {
+export default function TaskDetail({ task, allTasks, events, agents, onCancel, onFollowUp, onSelect, onError }: Props) {
   const [tab, setTab] = useState<"timeline" | "result" | "files">("timeline");
   const [showLogs, setShowLogs] = useState(false);
   const [follow, setFollow] = useState("");
@@ -93,6 +94,11 @@ export default function TaskDetail({ task, events, agents, onCancel, onFollowUp,
     return [...m.values()];
   }, [events]);
   const agent = agents.find((a) => a.name === task?.agent);
+  const children = useMemo(
+    () => (task?.orchestrate ? allTasks.filter((t) => t.orchestrator_id === task.id).reverse() : []),
+    [allTasks, task?.id, task?.orchestrate],
+  );
+  const labelOf = (name: string) => agents.find((a) => a.name === name)?.label ?? name;
 
   // 切換任務時回到時間軸；完成時自動切到結果
   useEffect(() => { setTab("timeline"); setFollow(""); stickToBottom.current = true; }, [task?.id]);
@@ -153,10 +159,36 @@ export default function TaskDetail({ task, events, agents, onCancel, onFollowUp,
           <div><dt>權限</dt><dd>{PERMISSION_LABEL[task.permission]?.label ?? task.permission}</dd></div>
           <div className="wide"><dt>資料夾</dt><dd className="mono" title={task.workdir}>{task.workdir}</dd></div>
           {task.session_id && <div className="wide"><dt>Session</dt><dd className="mono">{task.session_id}</dd></div>}
+          {task.orchestrator_id && (
+            <div><dt>總管</dt><dd><button className="link" onClick={() => onSelect(task.orchestrator_id!)}>回到總管任務</button></dd></div>
+          )}
           {task.parent_id && (
             <div><dt>追問自</dt><dd><button className="link" onClick={() => onSelect(task.parent_id!)}>上一個任務</button></dd></div>
           )}
         </dl>
+        {task.orchestrate && (
+          <div className="children">
+            <div className="children-head">子任務 <span className="count">{children.length}</span></div>
+            {children.length === 0 ? (
+              <p className="hint">{running ? "總管還沒派出子任務…" : "這次沒有派出子任務。"}</p>
+            ) : (
+              <ul>
+                {children.map((c) => (
+                  <li key={c.id}>
+                    <button className="child-row" style={{ "--c": agentColor(c.agent) } as React.CSSProperties} onClick={() => onSelect(c.id)}>
+                      <span className="agent-tag"><span className="dot" />{labelOf(c.agent)}</span>
+                      <span className="child-title">{c.title}</span>
+                      <span className={`status-badge s-${c.status}`}>
+                        {!FINISHED.includes(c.status) && <span className="pulse" />}
+                        {STATUS_LABEL[c.status]}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         <details className="prompt-box">
           <summary>派工內容</summary>
           <pre>{task.prompt}</pre>
