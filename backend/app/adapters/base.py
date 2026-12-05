@@ -78,6 +78,14 @@ class AgentAdapter(ABC):
     @abstractmethod
     def parse_line(self, obj: dict[str, Any], state: RunState) -> ParsedEvents: ...
 
+    def parse_text_line(self, line: str, state: RunState) -> ParsedEvents:
+        """stdout 中不是 JSON 物件的行。預設當成紀錄；純文字輸出的 CLI 可覆寫。"""
+        return [(EventType.log, {"stream": "stdout", "text": clip(line)})]
+
+    def parse_stderr_line(self, line: str, state: RunState) -> ParsedEvents:
+        """stderr 的一行。預設當成紀錄；有些 CLI 把 session 資訊寫在 stderr。"""
+        return [(EventType.log, {"stream": "stderr", "text": clip(line)})]
+
     def finalize(self, state: RunState, returncode: int) -> RunOutcome:
         result = state.result_text if state.result_text is not None else "\n\n".join(state.texts) or None
         ok = returncode == 0 and state.error is None
@@ -152,7 +160,7 @@ class AgentAdapter(ABC):
         try:
             await asyncio.gather(
                 self._read_stdout(proc, state, emit),
-                self._read_stderr(proc, emit),
+                self._read_stderr(proc, state, emit),
             )
             returncode = await proc.wait()
         finally:
@@ -166,29 +174,33 @@ class AgentAdapter(ABC):
     async def _read_stdout(self, proc: asyncio.subprocess.Process, state: RunState, emit: Emit) -> None:
         assert proc.stdout
         async for raw in proc.stdout:
-            line = raw.decode("utf-8", errors="replace").strip()
+            text = raw.decode("utf-8", errors="replace").rstrip()
+            line = text.strip()
             if not line:
                 continue
             try:
                 obj = json.loads(line)
             except json.JSONDecodeError:
                 obj = None
-            if not isinstance(obj, dict):
-                await emit(EventType.log, {"stream": "stdout", "text": clip(line)})
-                continue
             try:
-                parsed = self.parse_line(obj, state)
+                parsed = self.parse_line(obj, state) if isinstance(obj, dict) else self.parse_text_line(text, state)
             except Exception as exc:  # noqa: BLE001  解析失敗不應讓任務中斷
                 parsed = [(EventType.log, {"stream": "stdout", "text": clip(line), "parse_error": str(exc)})]
             for etype, data in parsed:
                 await emit(etype, data)
 
-    async def _read_stderr(self, proc: asyncio.subprocess.Process, emit: Emit) -> None:
+    async def _read_stderr(self, proc: asyncio.subprocess.Process, state: RunState, emit: Emit) -> None:
         assert proc.stderr
         async for raw in proc.stderr:
             line = raw.decode("utf-8", errors="replace").rstrip()
-            if line:
-                await emit(EventType.log, {"stream": "stderr", "text": clip(line)})
+            if not line:
+                continue
+            try:
+                parsed = self.parse_stderr_line(line, state)
+            except Exception as exc:  # noqa: BLE001
+                parsed = [(EventType.log, {"stream": "stderr", "text": clip(line), "parse_error": str(exc)})]
+            for etype, data in parsed:
+                await emit(etype, data)
 
     async def cancel(self, task_id: str) -> bool:
         proc = self._procs.get(task_id)
