@@ -13,7 +13,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.orqy import Orqy  # noqa: E402
 
-OUT = Path(__file__).resolve().parents[2] / "frontend" / "src" / "orqy" / "fixtures" / "lifecycle.ndjson"
+FIXTURES = Path(__file__).resolve().parents[2] / "frontend" / "src" / "orqy" / "fixtures"
+OUT = FIXTURES / "lifecycle.ndjson"
+# 真實執行（claude 總管 + codex、hermes、claude 審查員）錄下的轉換器輸入，見 record_real_run.py
+REAL_RAW = Path(__file__).resolve().parent / "fixtures" / "real_run_raw.ndjson"
+REAL_OUT = FIXTURES / "real-run.ndjson"
 
 
 def build() -> str:
@@ -61,9 +65,27 @@ def build() -> str:
         for m in msgs:
             o.ingest(m)
         import json
-        return "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in o.log.since(0, 10_000))
+        out = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in o.log.since(0, 10_000))
+        o.log._db.close()  # Windows 不能刪除仍開著的 SQLite 檔
+        return out
+
+
+def build_real() -> str:
+    """用目前的轉換器重播真實執行的輸入。時間用每則訊息自己的時間，所以結果固定。"""
+    import json
+    msgs = [json.loads(l) for l in REAL_RAW.read_text(encoding="utf-8").splitlines() if l.strip()]
+    clock = {"t": 0.0}
+    with tempfile.TemporaryDirectory() as d, mock.patch("app.orqy.time.time", lambda: clock["t"]):
+        o = Orqy(Path(d) / "o.db")
+        for m in msgs:
+            clock["t"] = m.get("ts") or (m.get("event") or {}).get("ts") or clock["t"]
+            o.ingest(m)
+        out = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in o.log.since(0, 10_000))
+        o.log._db.close()
+        return out
 
 
 if __name__ == "__main__":
-    OUT.write_text(build(), encoding="utf-8")
-    print(f"寫入 {OUT}（{len(OUT.read_text(encoding='utf-8').splitlines())} 筆事件）")
+    for path, fn in ((OUT, build), (REAL_OUT, build_real)):
+        path.write_text(fn(), encoding="utf-8", newline="\n")
+        print(f"寫入 {path}（{len(path.read_text(encoding='utf-8').splitlines())} 筆事件）")
