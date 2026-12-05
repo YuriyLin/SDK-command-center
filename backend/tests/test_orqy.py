@@ -81,9 +81,41 @@ def test_result_written_after_done_is_sent_with_session(tmp_path):
     assert o.ingest(tracker_ev(4, "delegation_updated", delegation_id="d1", agent="codex", status="done", summary="8 passed")) == []
 
 
-def ao(seq, type_, sid, project="p", **payload):
-    return {"kind": "ao_event", "event": {"seq": seq, "type": type_, "sessionId": sid, "projectId": project,
-                                           "payload": {"id": sid, **payload}}}
+def ao(seq, type_, sid, project="p", ts=None, **payload):
+    msg = {"kind": "ao_event", "event": {"seq": seq, "type": type_, "sessionId": sid, "projectId": project,
+                                          "payload": {"id": sid, **payload}}}
+    return {**msg, "ts": ts} if ts else msg
+
+
+T0 = 1796496000.0  # 2026-12-05T18:40:00Z，比下面 activities 的時間早
+
+
+def test_session_keeps_its_first_tracker_project(tmp_path):
+    """同一個 AO 專案開了新的追蹤任務後，舊總管後來讀到的 activities 仍然算在舊專案。"""
+    o = Orqy(tmp_path / "o.db")
+    o.ingest(ao(1, "session_created", "orch", ts=T0))
+    o.ingest(tracker_ev(1, "created", task="old", title="舊任務", summary="g"))
+    o.ingest(ao(2, "session_created", "w1", ts=T0))
+    o.ingest(tracker_ev(2, "delegated", task="old", delegation_id="d1", agent="codex", summary="x", session_id="w1", status="running"))
+    o.ingest(tracker_ev(3, "created", task="new", title="新任務", summary="g"))
+    o.ingest(ao(3, "session_created", "w2", ts=T0))
+    o.ingest(tracker_ev(4, "delegated", task="new", delegation_id="d2", agent="opencode", summary="y", session_id="w2", status="running"))
+    approval = {"id": "a1", "activityKind": "approval", "status": "resolved", "requestId": "r1", "summary": "Read",
+                "createdAt": "2026-12-05T20:14:17Z", "detail": {"decision": "allow", "decisions": [{"id": "allow", "label": "Allow Once"}]}}
+    out = o.ingest({"kind": "ao_activities", "session_id": "orch", "project_id": "p", "activities": [approval]})
+    assert out and all(e["project_id"] == "old" for e in out)
+
+
+def test_activities_of_unknown_or_older_sessions_are_skipped(tmp_path):
+    o = Orqy(tmp_path / "o.db")
+    act = lambda created: {"id": f"a-{created}", "activityKind": "system", "status": "failed", "summary": "x", "createdAt": created,
+                           "detail": {"event": "provider.failure", "text": "API error 401"}}
+    msg = lambda sid, created: {"kind": "ao_activities", "session_id": sid, "project_id": "p", "activities": [act(created)]}
+    assert o.ingest(msg("never-seen", "2026-12-05T20:00:00Z")) == []  # 沒看過啟動、沒有委派：不猜它屬於哪個專案
+    o.ingest(tracker_ev(1, "delegated", delegation_id="d1", agent="claude-code", summary="x", session_id="s1", status="running"))
+    o.ingest(ao(1, "session_created", "s1", ts=T0))
+    assert o.ingest(msg("s1", "2026-12-05T10:00:00Z")) == []          # 比 session 啟動還早
+    assert types(o.ingest(msg("s1", "2026-12-05T18:52:39Z"))) == ["agent.error"]
 
 
 def test_agent_events_wait_for_project_mapping_and_unrelated_projects_are_dropped(tmp_path):
@@ -107,7 +139,7 @@ def test_ao_activities_become_agent_error_and_tool_approvals(tmp_path):
     o = Orqy(tmp_path / "o.db")
     o.ingest(tracker_ev(1, "delegated", delegation_id="d1", agent="claude-code", role="審查員", summary="x",
                         session_id="s1", status="running"))
-    o.ingest(ao(1, "session_created", "s1"))
+    o.ingest(ao(1, "session_created", "s1", ts=T0))
     failure = {"kind": "activity", "id": "a1", "activityKind": "system", "status": "failed",
                "summary": "Retrying Claude, attempt 3 of 10.", "createdAt": "2026-12-05T18:52:39Z",
                "detail": {"category": "access", "event": "provider.failure", "severity": "warning",
