@@ -34,7 +34,9 @@ const SESSION_TYPES = new Set(["agent.started", "agent.stopped", "agent.error", 
 
 /** events：跟 State.events 一樣新的在前。同一時間的事件保留原本的先後（核准的請求與結果常常同一秒） */
 export function deriveSessions(s: State, events: OrqyEvent[] = s.events): SessionInfo[] {
-  const ordered = [...events].reverse().sort((a, b) => a.timestamp - b.timestamp);
+  // 真實模式的事件紀錄包含之前的專案：只看目前這個專案的 session
+  const pid = s.project?.id;
+  const ordered = events.filter((e) => !pid || e.project_id === pid).reverse().sort((a, b) => a.timestamp - b.timestamp);
   const byId = new Map<string, SessionInfo>();
   const taskOf = (sid: string, e?: OrqyEvent): Task | undefined =>
     (e?.task_id ? s.tasks.find((t) => t.id === e.task_id && t.kind === "subtask") : undefined) ?? s.tasks.find((t) => t.sessionId === sid);

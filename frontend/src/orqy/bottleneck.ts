@@ -89,7 +89,7 @@ export function analyze(s: State, sessions: SessionInfo[] = deriveSessions(s)): 
   const p = s.project;
   const end = p?.deliveredAt ?? s.clock;
   const closed = p?.state === "delivered" || p?.state === "interrupted";
-  const events = [...s.events].reverse(); // 舊的在前
+  const events = s.events.filter((e) => !p || e.project_id === p.id).reverse(); // 只看這個專案，舊的在前
   const subs = s.tasks.filter((t) => t.kind === "subtask");
   const items: Bottleneck[] = [];
   const gaps: string[] = [];

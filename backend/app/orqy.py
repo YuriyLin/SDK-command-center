@@ -189,7 +189,8 @@ class Translator:
     # ----- tracker -----
     def _tracker_event(self, e: dict) -> list[dict]:
         t, ts, pid, seq = e["type"], e["ts"], e["task_id"], e["seq"]
-        base = f"trk:{seq}"
+        # 帶上追蹤任務 id：tracker.db 重建後 seq 會從 1 重來，不能讓新事件撞到事件紀錄裡的舊 id 而被丟掉
+        base = f"trk:{pid}:{seq}"
         ev = self._ev
         if t == "created":
             return [ev(base, "project.created", ts, pid, title=e.get("title", ""), brief=e.get("summary", ""),

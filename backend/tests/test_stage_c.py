@@ -130,3 +130,14 @@ def test_projects_api_and_interventions(env):
     assert all(e["project_id"] == tid and e["payload"]["actor"] == "你" for e in evs)
     # 介入本身不會產生任務狀態事件；kill 之後的狀態來自 AO 的 session_updated
     assert wait_for(lambda: "agent.stopped" in types(c.get("/api/orqy/events").json()["events"]))
+
+
+def test_tracker_db_rebuilt_does_not_collide_with_old_events(tmp_path):
+    """tracker.db 被刪掉重建後 seq 會從 1 重來；事件紀錄還在時，新專案的事件不能因為 id 相同被丟掉。"""
+    o = Orqy(tmp_path / "o.db")
+    first = Tracker(tmp_path / "t1.db", on_change=o.ingest)
+    first.create_task(TaskIn(title="舊的", goal="G"))
+    second = Tracker(tmp_path / "t2.db", on_change=o.ingest)  # 等於重建 tracker.db
+    t = second.create_task(TaskIn(title="新的", goal="G"))
+    assert {p["title"] for p in o.log.projects()} == {"新的", "舊的"}
+    assert any(e["project_id"] == t["id"] and e["type"] == "project.created" for e in o.log.since(0))
