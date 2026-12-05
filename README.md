@@ -2,7 +2,8 @@
 
 本機的 AI Agent 可視化指揮中心：一個畫面就能派工給 Antigravity、Claude Code、Codex、Hermes（之後加上 opencode 和 ChatGPT Dot），看即時進度、收產出。
 
-> 目前進度：**第 3 步 前端** 完成（後端 + 單一畫面介面）。第 4 步是 opencode 和 Dot。架構見 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+> 目前進度：改成「對話式指揮中心」。引擎用 [Orchestrator.inc](https://github.com/OrchestratorInc/agent-orchestrator)（總管 + 並行 worker），
+> 這個 repo 負責：橋接後端、團隊角色、持久化任務追蹤，以及之後的產品級前端與 Dot。舊的直接派工模式仍保留。架構見 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 需求
 
@@ -51,6 +52,40 @@ python -m app                     # 打開 http://127.0.0.1:8700
 子任務會顯示在總管任務底下。安全限制：子任務權限不能超過總管、子任務不能再派工（只有一層）、停止總管會一併停止它的子任務。總管本身會消耗 Claude 的額度。不需要任何 API 金鑰。
 
 開發前端時可以用 `npm run dev`（http://localhost:5173，會把 API 轉給 8700 埠的後端）。
+
+## Orchestrator.inc 模式（對話式總管）
+
+你只跟「總管」對話，總管依 `roles.yaml` 的團隊角色把工作派給 worker（各自的 worktree／分支，可並行），
+並把進度記到「任務追蹤」（類似 ChatGPT Dot 的 Activity View）。
+
+1. 安裝並啟動引擎：`winget install --id OrchestratorInc.AgentOrchestrator -e`，開桌面版或執行
+   `& "$env:LOCALAPPDATA\Programs\agent-orchestrator\resources\daemon\ao.exe" daemon`。
+   指揮中心會自動從 `~\.ao\running.json` 找到它的埠號。
+2. 啟動指揮中心後端（見上方），把任務追蹤工具註冊給 Claude Code（只要一次）：
+   `.\scripts\register-tracker-mcp.ps1`
+3. `POST /api/chat/start {"project_id": "..."}`：找到或啟動該專案的總管，並把團隊規則寫進
+   Orchestrator 專案設定的 `orchestratorRules`。之後用 `POST /api/chat/{session}/messages` 對話。
+
+**團隊角色**：編輯 `roles.yaml`（或 `PUT /api/roles`）。每個角色有 harness（claude-code / codex / agy / hermes / opencode）、
+職責、能否再開子 agent、並行上限、是否啟用。
+
+**任務追蹤規則（程式強制）**：里程碑標成 `passed` 一定要附證據；任務要完成必須有結果摘要與證據，且沒有未解阻塞、
+沒有待決定事項；不能用 PATCH 繞過。你在任務頁做的決定會以 `[決定] …` 訊息自動送回總管。
+worker 的狀態與 `ao report` 回報會自動同步到「已委派」。
+
+| 方法 | 路徑 | 用途 |
+|---|---|---|
+| GET | `/api/ao/status` | 引擎 daemon 與事件串流狀態 |
+| GET | `/api/ao/projects`、`/api/ao/sessions`、`/api/ao/sessions/{id}/conversation` | 專案、session、對話內容 |
+| POST | `/api/chat/start`、`/api/chat/{session}/messages` | 跟總管對話 |
+| POST | `/api/ao/workers` | 手動派工給某個角色 `{project_id, prompt, role, task_id?}` |
+| POST | `/api/ao/sessions/{id}/interrupt`、`/kill` | 中斷／結束 session |
+| GET / PUT | `/api/roles` | 團隊角色（含產生出的總管規則預覽） |
+| GET / POST | `/api/tracker/tasks?view=running\|awaiting\|monitoring\|delegated\|done\|all` | 追蹤任務 |
+| GET | `/api/tracker/counts` | 各分頁數量 |
+| POST | `/api/tracker/tasks/{id}/milestones`、`/decisions`、`/blockers`、`/delegations`、`/complete`、`/reopen`、`/notes` | 時間軸事件 |
+| POST | `/api/tracker/decisions/{id}/resolve`、`/api/tracker/blockers/{id}/clear` | 做決定／解除阻塞 |
+| WS | `/ws/live?token=` | 引擎事件 + 任務追蹤變更 |
 
 ## 試用（PowerShell）
 

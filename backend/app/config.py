@@ -35,8 +35,16 @@ class ServerConfig(BaseModel):
     port: int = 8700
 
 
+class AOConfig(BaseModel):
+    """Orchestrator.inc daemon 連線設定。url 留空 = 從 run_file（預設 ~/.ao/running.json）讀埠號。"""
+    url: str | None = None
+    run_file: Path | None = None
+    relay_events: bool = True
+
+
 class Settings(BaseModel):
     server: ServerConfig = ServerConfig()
+    ao: AOConfig = AOConfig()
     data_dir: Path = REPO_ROOT / "data"
     max_concurrent: int = 3
     allowed_roots: list[Path] = []
