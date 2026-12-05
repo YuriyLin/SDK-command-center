@@ -71,7 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         results = await asyncio.gather(*(a.health() for a in m.adapters.values()))
         return [
             {"name": a.name, "label": a.label, "supports_resume": a.supports_resume,
-             "supports_mcp": a.supports_mcp, "health": h}
+             "supports_mcp": a.supports_mcp, "supports_orchestrate": a.supports_orchestrate, "health": h}
             for a, h in zip(m.adapters.values(), results)
         ]
 
@@ -101,6 +101,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_events(task_id: str, after: int = 0):
         handle(mgr()._get, task_id)
         return store.list_events(task_id, after)
+
+    @app.get("/api/tasks/{task_id}/children", response_model=list[Task], dependencies=[Depends(auth)])
+    def get_children(task_id: str):
+        handle(mgr()._get, task_id)
+        return mgr().children(task_id)
 
     @app.post("/api/tasks/{task_id}/cancel", response_model=Task, dependencies=[Depends(auth)])
     async def cancel_task(task_id: str):

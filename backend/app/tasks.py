@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from .adapters.base import AgentAdapter
 from .adapters.script import ScriptAdapter
 from .bus import EventBus
 from .config import Settings
-from .models import Event, EventType, Task, TaskCreate, TaskStatus
+from .models import PERMISSION_RANK, Event, EventType, Task, TaskCreate, TaskStatus
 from .store import Store
 
 IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".command-center"}
@@ -57,6 +58,18 @@ class TaskManager:
             raise TaskError(f"未註冊的 MCP 伺服器：{', '.join(unknown)}")
         if req.mcp_servers and not adapter.supports_mcp:
             raise TaskError(f"{adapter.label} 目前還不支援從指揮中心帶入 MCP 伺服器")
+        if req.orchestrate and not adapter.supports_orchestrate:
+            raise TaskError(f"{adapter.label} 目前不能當總管")
+        if req.orchestrator_id:
+            boss = self._get(req.orchestrator_id)
+            if not boss.orchestrate:
+                raise TaskError("只有總管任務可以派子任務")
+            if boss.status.finished:
+                raise TaskError("總管任務已經結束，不能再派子任務")
+            if req.orchestrate:
+                raise TaskError("子任務不能再當總管（只允許一層）")
+            if PERMISSION_RANK[req.permission] > PERMISSION_RANK[boss.permission]:
+                raise TaskError(f"子任務權限不能超過總管的權限（{boss.permission}）")
 
         task = Task(
             agent=req.agent,
@@ -67,12 +80,24 @@ class TaskManager:
             mcp_servers=req.mcp_servers,
             session_id=req.session_id,
             parent_id=parent_id,
+            orchestrate=req.orchestrate,
+            orchestrator_id=req.orchestrator_id,
         )
         task.workdir = str(self._resolve_workdir(task.id, req.workdir))
         self.store.save_task(task)
-        self._emit(task, EventType.queued, {"agent": task.agent, "title": task.title})
+        self._emit(task, EventType.queued, {
+            "agent": task.agent, "title": task.title, "orchestrator_id": task.orchestrator_id,
+        })
+        if task.orchestrator_id:
+            self.bus.publish(Event(task_id=task.orchestrator_id, type=EventType.log, data={
+                "stream": "system", "text": f"派出子任務 {task.id} → {adapter.label}：{task.title}",
+                "child_id": task.id,
+            }))
         self._start(task, adapter)
         return task
+
+    def children(self, task_id: str) -> list[Task]:
+        return [t for t in self.store.list_tasks(limit=10_000) if t.orchestrator_id == task_id]
 
     def follow_up(self, task_id: str, prompt: str) -> Task:
         prev = self._get(task_id)
@@ -83,6 +108,7 @@ class TaskManager:
         req = TaskCreate(
             agent=prev.agent, prompt=prompt, workdir=prev.workdir, permission=prev.permission,
             mcp_servers=prev.mcp_servers, session_id=prev.session_id,
+            orchestrate=prev.orchestrate, orchestrator_id=prev.orchestrator_id,
         )
         return self.create(req, parent_id=prev.id)
 
@@ -130,6 +156,9 @@ class TaskManager:
             except Exception as exc:  # noqa: BLE001
                 from .adapters.base import RunOutcome
                 outcome = RunOutcome(False, None, f"{type(exc).__name__}: {exc}", None)
+            finally:
+                if mcp_path:  # 設定檔裡有 token，用完就刪
+                    mcp_path.unlink(missing_ok=True)
 
             task.finished_at = time.time()
             task.session_id = outcome.session_id or task.session_id
@@ -158,6 +187,10 @@ class TaskManager:
             self._emit(task, EventType.cancelled, {})
         elif running:
             await running[1].cancel(task_id)
+        if task.orchestrate:  # 停掉總管時，一併停掉它派出、還在跑的子任務
+            for child in self.children(task_id):
+                if not child.status.finished:
+                    await self.cancel(child.id)
         return self._get(task_id)
 
     # ---------- 輔助 ----------
@@ -171,12 +204,23 @@ class TaskManager:
         self.bus.publish(Event(task_id=task.id, type=etype, data=data))
 
     def _write_mcp_config(self, task: Task) -> Path | None:
-        if not task.mcp_servers:
+        if not task.mcp_servers and not task.orchestrate:
             return None
         servers = {
             name: {"type": "stdio", **self.settings.mcp_servers[name].model_dump()}
             for name in task.mcp_servers
         }
+        if task.orchestrate:
+            servers["command-center"] = {
+                "type": "stdio",
+                "command": sys.executable,
+                "args": [str(Path(__file__).with_name("mcp_server.py"))],
+                "env": {
+                    "CC_URL": f"http://{self.settings.server.host}:{self.settings.server.port}",
+                    "CC_TOKEN": self.settings.token,
+                    "CC_PARENT_TASK": task.id,
+                },
+            }
         path = self.settings.data_dir / "mcp" / f"{task.id}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"mcpServers": servers}, ensure_ascii=False, indent=2), encoding="utf-8")

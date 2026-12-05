@@ -178,6 +178,7 @@ export default function App() {
         <TaskBoard tasks={sortedTasks} agents={agents} activity={activity} selectedId={selectedId} onSelect={setSelectedId} />
         <TaskDetail
           task={selected}
+          allTasks={sortedTasks}
           events={selectedId ? events[selectedId] : undefined}
           agents={agents}
           onCancel={cancel}

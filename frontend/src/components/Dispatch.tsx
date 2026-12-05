@@ -18,6 +18,7 @@ export default function Dispatch({ agents, scripts, mcp, onDispatch, onRunScript
   const [permission, setPermission] = useState<Permission>("read_only");
   const [workdir, setWorkdir] = useState("");
   const [mcpSel, setMcpSel] = useState<string[]>([]);
+  const [orchestrate, setOrchestrate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [recentDirs, setRecentDirs] = useState<string[]>(
     () => JSON.parse(localStorage.getItem(RECENT_DIRS_KEY) ?? "[]"),
@@ -40,6 +41,7 @@ export default function Dispatch({ agents, scripts, mcp, onDispatch, onRunScript
         permission,
         workdir: workdir.trim() || null,
         mcp_servers: current?.supports_mcp ? mcpSel : [],
+        orchestrate: !!current?.supports_orchestrate && orchestrate,
       });
       setPrompt("");
       if (workdir.trim()) {
@@ -75,7 +77,18 @@ export default function Dispatch({ agents, scripts, mcp, onDispatch, onRunScript
         <p className="warn">⚠ {current.label} 目前無法使用：{current.health.detail}</p>
       )}
 
-      <label className="field-label" htmlFor="prompt">要做什麼</label>
+      {current?.supports_orchestrate && (
+        <label className={`orch-toggle ${orchestrate ? "on" : ""}`}>
+          <input type="checkbox" checked={orchestrate} onChange={(e) => setOrchestrate(e.target.checked)} />
+          <span className="orch-switch" />
+          <span>
+            <strong>總管模式</strong>
+            <span className="hint">讓 {current.label} 拆解目標，自動把子任務派給其他 agent 再彙整</span>
+          </span>
+        </label>
+      )}
+
+      <label className="field-label" htmlFor="prompt">{orchestrate && current?.supports_orchestrate ? "大目標" : "要做什麼"}</label>
       <textarea
         id="prompt"
         className="prompt"

@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 Permission = Literal["read_only", "edit", "full"]
+PERMISSION_RANK = {"read_only": 0, "edit": 1, "full": 2}
 
 
 class TaskStatus(str, Enum):
@@ -51,6 +52,8 @@ class TaskCreate(BaseModel):
     mcp_servers: list[str] = []
     session_id: str | None = None   # 續接既有對話
     title: str | None = None
+    orchestrate: bool = False       # 總管模式：這個 agent 可以透過 MCP 把子任務派給其他 agent
+    orchestrator_id: str | None = None  # 由哪個總管任務派出（由 MCP 工具填入）
 
 
 class Task(BaseModel):
@@ -62,7 +65,9 @@ class Task(BaseModel):
     permission: Permission = "read_only"
     mcp_servers: list[str] = []
     session_id: str | None = None
-    parent_id: str | None = None
+    parent_id: str | None = None        # 追問自哪個任務
+    orchestrate: bool = False
+    orchestrator_id: str | None = None  # 派出這個子任務的總管任務
     status: TaskStatus = TaskStatus.queued
     result: str | None = None
     error: str | None = None

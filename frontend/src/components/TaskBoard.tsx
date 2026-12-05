@@ -79,6 +79,8 @@ export default function TaskBoard({ tasks, agents, activity, selectedId, onSelec
               >
                 <div className="task-top">
                   <span className="agent-tag"><span className="dot" />{labelOf(t.agent)}</span>
+                  {t.orchestrate && <span className="followup-tag boss">總管</span>}
+                  {t.orchestrator_id && <span className="followup-tag">子任務</span>}
                   {t.parent_id && <span className="followup-tag">追問</span>}
                   <span className={`status-badge s-${t.status}`}>
                     {t.status === "running" && <span className="pulse" />}
