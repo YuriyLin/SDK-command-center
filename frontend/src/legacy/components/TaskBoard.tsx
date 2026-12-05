@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
-import type { Agent, Task, TaskStatus } from "../api";
-import { FINISHED } from "../api";
-import { STATUS_LABEL, agentColor, duration, relTime, useNow } from "../util";
+import type { Agent, Task, TaskStatus } from "../../api";
+import { FINISHED } from "../../api";
+import { STATUS_LABEL, agentColor, duration, relTime, useNow } from "../../util";
 
 interface Props {
   tasks: Task[];

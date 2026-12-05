@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import type { Agent, McpServer, Permission, Script, TaskCreate } from "../api";
-import { PERMISSION_LABEL, agentColor } from "../util";
+import type { Agent, McpServer, Permission, Script, TaskCreate } from "../../api";
+import { PERMISSION_LABEL, agentColor } from "../../util";
 
 interface Props {
   agents: Agent[];
