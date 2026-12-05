@@ -1,0 +1,36 @@
+# 團隊角色：總管會依這份清單把工作分給合適的 agent。
+# 可以直接改這個檔，或在介面的「團隊」頁編輯（會寫回這裡）。
+# harness 是 Orchestrator 認得的 agent：claude-code / codex / agy / hermes / opencode
+# approval: default（要你核准）/ accept-edits / auto / bypass-permissions
+
+orchestrator:
+  name: 總管
+  harness: claude-code
+  approval: default
+  duties: >-
+    跟你對話、拆解任務、挑選合適的角色派工、追蹤進度並回報。
+    自己不寫程式，實作一律交給工程師類角色。
+
+roles:
+  - id: engineer
+    name: 工程師
+    harness: codex
+    duties: 實作功能、修 bug、寫測試，在自己的 worktree 分支上工作並回報結果與驗證方式。
+    can_spawn_subagents: true
+    max_parallel: 3
+  - id: researcher
+    name: 研究員
+    harness: hermes
+    duties: 查資料、讀文件與論文、整理比較與結論，附上來源。不改程式碼。
+    max_parallel: 2
+  - id: reviewer
+    name: 審查員
+    harness: claude-code
+    duties: 審查其他角色的變更，找出正確性問題與風險，給出可執行的修改建議。
+    max_parallel: 1
+  - id: designer
+    name: 介面設計師
+    harness: agy
+    duties: 設計與實作前端介面、視覺與互動細節。
+    max_parallel: 1
+    enabled: false   # Antigravity 額度恢復後再開

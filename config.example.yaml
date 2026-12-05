@@ -1,0 +1,54 @@
+# 複製成 config.yaml 後修改（config.yaml 不會進版控）
+
+server:
+  host: 127.0.0.1        # 只在本機開放，請勿改成 0.0.0.0
+  port: 8700
+
+# 任務資料、事件紀錄、預設工作資料夾放在這裡
+data_dir: ./data
+
+# 同時執行的任務上限
+max_concurrent: 3
+
+# 派工時可以指定的工作資料夾必須位於這些根目錄底下（Windows 路徑請用正斜線或跳脫反斜線）
+allowed_roots:
+  - D:/projects
+  - ./data/workspaces
+
+# 各 agent 的執行檔。留空就用 PATH 裡找到的；也可以填完整路徑，例如 C:/Users/you/AppData/Local/agy/agy.exe
+agents:
+  antigravity:
+    enabled: true
+    command: agy
+    extra_args: []          # 例如 ["--model", "gemini-4-hydrogen-medium"]
+  claude-code:
+    enabled: true
+    command: claude
+    extra_args: []
+  codex:
+    enabled: true
+    command: codex
+    extra_args: []
+  hermes:
+    enabled: true
+    command: hermes
+    extra_args: []
+
+# 自動化腳本：在介面上一鍵執行
+scripts:
+  hello:
+    description: 測試用，印出 Python 版本
+    command: ["python", "--version"]
+    workdir: .
+
+# MCP 伺服器：派工給支援的 agent 時可以勾選（目前 Claude Code 會自動帶入）
+mcp_servers:
+  filesystem:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "D:/projects"]
+
+# Orchestrator.inc（引擎）連線設定。都不填就會自動從 ~/.ao/running.json 找 daemon 的埠號。
+ao:
+  # url: http://127.0.0.1:54321
+  # run_file: C:/Users/你/.ao/running.json
+  relay_events: true
