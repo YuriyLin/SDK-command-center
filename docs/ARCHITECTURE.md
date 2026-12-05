@@ -154,7 +154,7 @@ SDK-command-center/
 
 1. ✅ **架構與介面**（本文件）
 2. ✅ **後端 MVP**：Task Manager、Event Bus、SQLite、Antigravity / Claude Code / Codex / Hermes 轉接器、腳本、MCP 註冊（Claude Code 已可帶入）、REST + WebSocket。
-3. **前端**：派工面板、任務看板、產出面板（含檔案差異）。
+3. ✅ **前端**：派工面板、任務看板、詳情面板（時間軸、結果、產出檔案、停止、追問）。Vite + React + TypeScript，建置後由 FastAPI 提供。
 4. **擴充**：OpenCodeAdapter、DotSlackAdapter（＋ Codex 雲端任務檢視），以及 Antigravity「總管」自動分派。
 
 ---
