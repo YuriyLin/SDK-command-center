@@ -1,0 +1,20 @@
+# secrets
+.env
+*.key
+auth.json
+config.yaml
+
+# runtime data
+data/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# node
+node_modules/
+frontend/dist/
