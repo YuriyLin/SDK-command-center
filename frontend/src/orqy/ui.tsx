@@ -2,7 +2,8 @@
 import type { ReactNode } from "react";
 import { createContext, useContext } from "react";
 import type { OrqyEvent, TaskStatus } from "./model";
-import { AGENTS, PHASES, PLACE_LABEL, STATUS_LABEL } from "./model";
+import { AGENTS, INTERVENTION_LABEL, PHASES, PLACE_LABEL, STATUS_LABEL } from "./model";
+import type { InterventionKind } from "./model";
 import type { AgentId, PlaceId } from "./model";
 
 /** 11 種任務狀態歸成 6 種視覺色調（色調之外一定還有文字，不只靠顏色） */
@@ -38,12 +39,15 @@ export function StatusGlyph({ status }: { status: TaskStatus }) {
 /** 目前畫面的資料來源。Src kind="auto" 依目前模式標成「模擬」或「即時」；kind="mock" 永遠是模擬 */
 export const SourceCtx = createContext<"mock" | "real">("mock");
 export const useSource = () => useContext(SourceCtx);
+/** 重播錄下來的真實事件：資料是真的，但不是「即時」 */
+export const RecordedCtx = createContext(false);
 
 /** 資料來源：模擬、真實、無法取得，三種一定要分得出來 */
 export function Src({ kind }: { kind: "mock" | "real" | "unavailable" | "auto" }) {
   const ctx = useSource();
+  const recorded = useContext(RecordedCtx);
   const k = kind === "auto" ? ctx : kind;
-  const label = k === "mock" ? "模擬" : k === "real" ? "即時" : "無法取得";
+  const label = k === "mock" ? "模擬" : k === "real" ? (recorded ? "錄製" : "即時") : "無法取得";
   return <span className={`oq-src ${k}`}>{label}</span>;
 }
 
@@ -58,7 +62,7 @@ export function describe(e: OrqyEvent): { text: string; tone?: "ok" | "warn" | "
   const ag = (a: string) => AGENTS[a as AgentId]?.name ?? a;
   switch (e.type) {
     case "project.created": return { text: `新需求進入園區：${p.title}` };
-    case "project.phase_changed": return { text: `進入「${PHASES[p.phase - 1]}」階段` };
+    case "project.phase_changed": return { text: `進入「${p.stage || PHASES[p.phase - 1]}」階段` };
     case "task.created": return { text: `建立${p.kind === "feature" ? "功能" : "子任務"} ${id}：${p.title}` };
     case "task.decomposed": return { text: `總部拆解完成：${p.features} 個功能、${p.subtasks} 個子任務` };
     case "task.queued": return { text: `${id} 進入任務倉庫${p.waiting_on?.length ? `，等待 ${p.waiting_on.join("、")}` : ""}` };
@@ -86,6 +90,7 @@ export function describe(e: OrqyEvent): { text: string; tone?: "ok" | "warn" | "
       ? { text: `工具核准：${p.choice_label ?? p.decision ?? ""}`, tone: "ok" } : { text: `已決定 ${p.approval_id}`, tone: "ok" };
     case "project.delivered": return { text: "專案交付完成", tone: "ok" };
     case "milestone.recorded": return { text: `里程碑：${p.title}`, tone: p.check === "passed" ? "ok" : p.check === "failed" ? "bad" : undefined };
+    case "intervention.recorded": return { text: `你介入 ${id}：${INTERVENTION_LABEL[p.action as InterventionKind] ?? p.action}${p.note ? `「${p.note}」` : ""}${p.ok ? "" : "（沒有送達）"}`, tone: p.ok ? "warn" : "bad" };
     case "system.connection": return p.connected ? { text: "與 Orchestrator 連線", tone: "ok" } : { text: `與 Orchestrator 斷線${p.error ? `：${p.error}` : ""}`, tone: "warn" };
   }
 }

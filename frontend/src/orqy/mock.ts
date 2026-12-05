@@ -1,8 +1,8 @@
 // Mock Event Generator（Demo Mode）。扮演「後端」：決定什麼時候發生什麼事，只透過事件告訴前端。
 // 不呼叫任何 CLI、不讀寫檔案、不消耗額度。數字（token、成本、檔案）都是假的，畫面上會標示「模擬」。
 
-import type { AgentId, Department, EventType, OrqyEvent, PlaceId } from "./model";
-import { AGENTS } from "./model";
+import type { AgentId, Department, EventType, InterventionKind, InterventionResult, OrqyEvent, PlaceId } from "./model";
+import { AGENTS, STATUS_LABEL } from "./model";
 import type { Store } from "./store";
 
 interface PlanTask {
@@ -159,6 +159,42 @@ export class MockGenerator {
     this.store.notify();
   }
 
+  /** 人工介入（示範）：跟真實模式一樣先記一個 intervention.recorded，再由「後端」（這裡是 generator）照做 */
+  async intervene({ action, taskId, note = "" }: { action: InterventionKind; taskId: string; note?: string }): Promise<InterventionResult> {
+    const t = this.store.task(taskId);
+    const p = this.plan.find((x) => x.id === taskId);
+    if (!t || !p || t.kind !== "subtask") return { ok: false, message: "找不到這個子任務" };
+    const record = (step: string) => this.emit("intervention.recorded", { action, note, ok: true, steps: [{ step: `${step}（模擬）`, ok: true }], actor: "你", simulated: true }, taskId, t.sessionId);
+    let msg = "";
+    if (action === "stop") {
+      if (t.accepted || t.status === "cancelled") return { ok: false, message: "這個子任務已經結束，不需要停止" };
+      record("結束 worker session");
+      this.emit("task.cancelled", { reason: note || "使用者停止" }, taskId);
+      if (t.sessionId) this.emit("agent.stopped", { reason: "stopped_by_user" }, taskId, t.sessionId);
+      msg = "已停止（模擬）。依賴它的子任務會停在任務倉庫，直到你重試它。";
+    } else if (action === "retry") {
+      if (t.accepted) return { ok: false, message: "已經通過驗收，不需要重試" };
+      if (!["running", "blocked", "failed", "cancelled"].includes(t.status)) return { ok: false, message: `目前是「${STATUS_LABEL[t.status]}」，不能重試` };
+      record("請總部重新派工");
+      if (!t.sessionId || !t.agent) {
+        this.emit("task.queued", { waiting_on: p.deps }, taskId);
+        this.schedule();
+      } else {
+        this.emit("revision.requested", { instructions: note || "使用者要求重試" }, taskId);
+        const session = t.sessionId;
+        this.after(2600, () => { const cur = this.store.task(taskId); if (cur?.status === "revision") this.begin(p, session, cur.attempts + 1); });
+      }
+      msg = "已請總部重新派工（模擬）。";
+    } else {
+      if (!note.trim()) return { ok: false, message: "補充指示需要內容" };
+      record("傳給 worker");
+      this.after(600, () => { if (this.store.task(taskId)?.status === "running") this.emit("agent.output", { line: `收到補充指示：${note}` }, taskId, t.sessionId); });
+      msg = "已傳給 worker（模擬）。";
+    }
+    this.store.notify();
+    return { ok: true, message: msg };
+  }
+
   /** 指令列：示範模式只認得幾個指令，其他的會說明 */
   command(text: string): string {
     const s = this.store.s;
@@ -256,7 +292,7 @@ export class MockGenerator {
       }
       if (p.block && t.attempts === 1 && before < p.block.at && now >= p.block.at) {
         this.emit("task.blocked", { reason: p.block.reason }, p.id, t.sessionId);
-        this.after(p.block.for, () => this.emit("task.started", { resumed: true, attempt: t.attempts }, p.id, t.sessionId));
+        this.after(p.block.for, () => { if (this.store.task(p.id)?.status === "blocked") this.emit("task.started", { resumed: true, attempt: t.attempts }, p.id, t.sessionId); });
         continue;
       }
       // 子 agent 依進度陸續完成
@@ -287,11 +323,12 @@ export class MockGenerator {
 
   private review(p: PlanTask, reviewer: AgentId) {
     const t = this.store.task(p.id)!;
+    if (t.status !== "reviewing") return; // 送審後被你停止或重試了
     if (p.failReview && t.attempts === 1) {
       this.emit("review.failed", { reviewer, reason: p.failReview.reason, evidence: p.failReview.evidence }, p.id);
       this.after(1200, () => {
         this.emit("revision.requested", { instructions: p.failReview!.fix, max_attempts: 3 }, p.id);
-        this.after(2600, () => this.begin(p, t.sessionId!, 2));
+        this.after(2600, () => { if (this.store.task(p.id)?.status === "revision") this.begin(p, t.sessionId!, 2); });
       });
       return;
     }

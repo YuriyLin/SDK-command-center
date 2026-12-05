@@ -5,6 +5,7 @@ import type { Selection } from "./Park";
 import type { State } from "./store";
 import { Agent, I, Src, StatusChip, StatusDot, useSource } from "./ui";
 import { featureStatus, knownProgress } from "./views";
+import { InterventionPanel } from "./workflow";
 
 type Pick = (x: Selection) => void;
 
@@ -57,7 +58,8 @@ function Overview({ s, onSelect }: { s: State; onSelect: Pick }) {
   }
   const subs = s.tasks.filter((t) => t.kind === "subtask");
   const by = (sts: TaskStatus[]) => subs.filter((t) => sts.includes(t.status)).length;
-  const accepted = subs.filter((t) => t.accepted).length;
+  const deliverables = subs.filter((t) => !t.reviewOf?.length);
+  const accepted = deliverables.filter((t) => t.accepted).length;
   const pending = s.approvals.filter((a) => a.resolved === undefined);
   const cost = subs.reduce((n, t) => n + (t.cost ?? 0), 0);
   return (
@@ -65,10 +67,10 @@ function Overview({ s, onSelect }: { s: State; onSelect: Pick }) {
       <span className="oq-cli">{p.id}</span>
       <h2 className="oq-ins-title">{p.title}</h2>
       <div className="oq-progress-big">
-        <span className="oq-big">{accepted}<small>/{subs.length || "—"}</small></span>
+        <span className="oq-big">{accepted}<small>/{deliverables.length || "—"}</small></span>
         <span className="oq-quiet">子任務通過驗收</span>
       </div>
-      <div className="oq-bar-lg"><span style={{ width: `${subs.length ? (accepted / subs.length) * 100 : 0}%` }} /></div>
+      <div className="oq-bar-lg"><span style={{ width: `${deliverables.length ? (accepted / deliverables.length) * 100 : 0}%` }} /></div>
       <ul className="oq-counts">
         <li><span className="oq-dot queued" />排隊 {by(["planning", "queued"])}</li>
         <li><span className="oq-dot running" />執行 {by(["dispatching", "running"])}</li>
@@ -147,6 +149,7 @@ function TaskView({ s, t, onSelect, mock, sub }: { s: State; t: Task; onSelect: 
         <h3 className="oq-h3">子 agent <span className="oq-quiet">{t.agent && AGENTS[t.agent].subagents === "native" ? "CLI 原生" : "由 ORQY 另開 session"}</span></h3>
         <ul className="oq-tasklist">{t.subagents.map((x) => <li key={x.id} className={x.id === sub ? "hl" : ""}><span className="oq-sub"><StatusDot status={x.done ? "completed" : "running"} />{x.name}<span className="oq-quiet">{x.done ? "完成" : "執行中"}</span></span></li>)}</ul>
       </>}
+      {t.kind === "subtask" && <InterventionPanel t={t} actions={mock} />}
       {t.kind === "subtask" && <>
         <h3 className="oq-h3">輸入</h3>
         <p className="oq-text">{t.input}</p>

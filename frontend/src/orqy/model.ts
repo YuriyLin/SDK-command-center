@@ -31,7 +31,7 @@ export type EventType =
   | "artifact.created" | "artifact.transferred"
   | "review.requested" | "review.passed" | "review.failed" | "revision.requested"
   | "approval.requested" | "approval.resolved"
-  | "milestone.recorded" | "system.connection";
+  | "milestone.recorded" | "intervention.recorded" | "system.connection";
 
 export interface Subagent { id: string; name: string; done: boolean }
 
@@ -66,6 +66,12 @@ export interface Task {
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
+  /** 通過獨立驗收的時間 */
+  acceptedAt?: number;
+  /** 進入受阻／等核准的時間（瓶頸分析用） */
+  blockedAt?: number;
+  /** 這個子任務本身是審查（審查別人的委派），不是交付物；不算進進度分母 */
+  reviewOf?: string[];
   accepted: boolean; // 通過獨立驗收（不是 agent 自己說完成）
 }
 
@@ -92,6 +98,10 @@ export interface Milestone {
   evidence?: string[];
   limits?: string[];
   taskId?: string;
+  /** 總管把里程碑綁定到哪些子任務（沒有綁定就是空的，不猜） */
+  taskIds?: string[];
+  /** 這是使用者的介入 */
+  intervention?: boolean;
 }
 
 export interface Project {
@@ -130,8 +140,16 @@ export interface Transfer {
 
 export interface Connection { connected: boolean | null; error?: string | null }
 
-/** 畫面上的人工操作。示範模式由 Mock 處理；真實模式送到後端 */
-export interface Actions { resolveApproval(id: string, choice: number): void }
+export type InterventionKind = "retry" | "stop" | "instruct";
+export interface InterventionResult { ok: boolean; message: string }
+
+/** 畫面上的人工操作。示範模式由 Mock 處理；真實模式送到後端；重播時沒有（不能介入過去） */
+export interface Actions {
+  resolveApproval(id: string, choice: number): void;
+  intervene?(a: { action: InterventionKind; taskId: string; note?: string }): Promise<InterventionResult>;
+}
+
+export const INTERVENTION_LABEL: Record<InterventionKind, string> = { retry: "重試", stop: "停止", instruct: "補充指示" };
 
 export interface ChatMsg {
   id: string;
@@ -173,7 +191,11 @@ export const PLACE_ROLE: Record<PlaceId, string> = {
   hermes: "Agent Provider 與執行環境", opencode: "Agent Provider 與執行環境",
 };
 
+/** 相對時間（距離專案開始）。真實紀錄裡會有比專案更早的事件（例如總管 session 先啟動），顯示成負的，不壓成 00:00 */
 export function fmtClock(ms: number) {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  const neg = ms < 0;
+  const s = Math.floor(Math.abs(ms) / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const body = h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  return neg && s > 0 ? `−${body}` : body;
 }
