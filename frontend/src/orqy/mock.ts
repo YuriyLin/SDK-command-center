@@ -107,7 +107,7 @@ export class MockGenerator {
     this.emit("project.created", {
       title, brief: prompt, goal: "可登入、管理論文並針對論文提問的網站",
       acceptance: ["登入、論文管理、AI 問答三項功能可用", "測試全部通過", "經過獨立審查"],
-      scope: ["只修改這個專案的 repo", "不動正式資料庫", "付費 API 需要你核准"], budget_usd: 20,
+      scope: ["只修改這個專案的 repo", "不動正式資料庫", "付費 API 需要你核准"], budget_usd: 20, source: "mock",
     });
     this.after(1600, () => this.store.say("hq", "收到。我先整理需求與驗收條件，再拆解成任務。"));
     this.after(3400, () => this.decompose());

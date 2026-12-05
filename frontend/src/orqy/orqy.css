@@ -46,6 +46,9 @@
 .oq-top-title { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 320px; flex-wrap: wrap; }
 .oq-top h1 { margin: 0; font: 600 19px/1.2 var(--display); letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oq-demo { flex: none; font-size: 12px; color: #7A5B2B; background: #F2E7D3; border: 1px dashed #C9A56A; border-radius: 6px; padding: 2px 8px; }
+.oq-live { flex: none; font-size: 12px; border-radius: 6px; padding: 2px 8px; border: 1px solid #A9C7B0; background: #E3EDE5; color: #3F6B4D; }
+.oq-live.offline, .oq-live.connecting, .oq-live.syncing { background: #F4E8D3; border-color: #E2C995; color: #7A5B2B; }
+.oq-live.unavailable, .oq-live.idle { background: #ECECEA; border-color: #D5D5D2; color: #5E5E5E; }
 .oq-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .oq-seg { display: flex; border: 1px solid var(--line-2); border-radius: 8px; overflow: hidden; background: var(--paper); }
 .oq-seg button { height: 32px; padding: 0 10px; font: 500 12px var(--mono); color: var(--ink-3); }
@@ -60,6 +63,7 @@
 .oq-views button:hover { color: var(--ink); }
 .oq .oq-views button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
 .oq-badge { min-width: 18px; height: 18px; border-radius: 9px; background: var(--st-blocked); color: #fff; font: 600 11px/18px var(--mono); text-align: center; padding: 0 5px; }
+.oq-stage-name { margin: 0 0 8px; font-size: 12.5px; color: var(--ink-2); }
 .oq-phases { list-style: none; margin: 0 0 8px; padding: 0; display: flex; align-items: center; gap: 0; font-size: 12px; color: var(--ink-3); }
 .oq-phases li { display: flex; align-items: center; gap: 4px; padding: 3px 9px; position: relative; white-space: nowrap; }
 .oq-phases li + li::before { content: ""; position: absolute; left: -4px; top: 50%; width: 8px; height: 1px; background: var(--line-2); }

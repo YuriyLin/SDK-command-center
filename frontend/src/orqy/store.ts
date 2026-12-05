@@ -1,7 +1,7 @@
 // 事件儲存與投影：所有畫面狀態都由事件流 reduce 出來（Single Source of Truth 在「後端」，
 // 這裡的後端是 Mock Event Generator；換成真實的 /ws/live 時，這個檔案不用改）。
 
-import type { AgentId, Approval, ChatMsg, Milestone, OrqyEvent, PlaceId, Project, Task, Transfer } from "./model";
+import type { AgentId, Approval, ChatMsg, Connection, Milestone, OrqyEvent, PlaceId, Project, Task, Transfer } from "./model";
 import { AGENTS, PLACE_LABEL } from "./model";
 
 const ARCHIVE_KEY = "orqy_tracking_v1";
@@ -15,10 +15,12 @@ export interface State {
   events: OrqyEvent[]; // 新的在前
   chat: ChatMsg[];
   archive: Project[]; // 持久化追蹤：之前跑過的專案
+  connection: Connection; // 真實模式的後端連線狀態
 }
 
 const empty = (archive: Project[]): State => ({
   clock: 0, project: null, tasks: [], approvals: [], transfers: [], events: [], chat: [], archive,
+  connection: { connected: null },
 });
 
 function loadArchive(): Project[] {
@@ -68,35 +70,49 @@ export class Store {
   apply(e: OrqyEvent) {
     if (this.seen.has(e.event_id)) return;
     this.seen.add(e.event_id);
-    this.s.events.unshift(e);
-    if (this.s.events.length > 600) this.s.events.length = 600;
-    const p = e.payload;
+    if (e.type === "system.connection") {
+      this.s.connection = { connected: !!e.payload.connected, error: e.payload.error };
+      this.pushLog(e);
+      return;
+    }
+    this.pushLog(e);
+    const p = e.payload ?? {};
+    const real = this.s.project?.source === "real";
+    // 不同專案的事件：真實後端會把所有專案都送來，新專案開始時把舊的收進追蹤紀錄
+    if (e.type === "project.created" && this.s.project && this.s.project.id !== e.project_id) {
+      this.persist(true);
+      this.s = { ...empty(this.s.archive), connection: this.s.connection, events: this.s.events, clock: this.s.clock };
+    }
     const t = e.task_id ? this.task(e.task_id) : undefined;
     const now = e.timestamp;
     const log = (task: Task | undefined, text: string) => task?.logs.push({ at: now, text });
     const move = (kind: Transfer["kind"], from: PlaceId, to: PlaceId, cargo: string[]) =>
       this.s.transfers.push({ id: `tr-${e.event_id}`, kind, from, to, cargo, t0: now, dur: TRAVEL[kind] });
+    const projectScope = p.scope === "project";
 
     switch (e.type) {
       case "project.created":
         this.s.project = {
-          id: e.project_id, title: p.title, brief: p.brief, goal: p.goal, acceptance: p.acceptance, scope: p.scope,
-          budgetUsd: p.budget_usd, phase: 1, revisions: 0, createdAt: now, state: "planning", milestones: [],
+          id: e.project_id, title: p.title || e.project_id, brief: p.brief ?? "", goal: p.goal ?? "",
+          acceptance: p.acceptance ?? [], scope: p.scope ?? [], budgetUsd: p.budget_usd ?? 0, phase: 1, revisions: 0,
+          createdAt: now, state: "planning", milestones: [], source: p.source === "mock" ? "mock" : "real",
         };
         move("project", "entrance", "hq", []);
-        this.milestone({ title: "已接單", summary: p.brief, who: "你", check: "info" }, now);
+        this.milestone({ title: "已接單", summary: p.brief || p.goal || p.title || "", who: p.actor ?? "你", check: "info" }, now);
         break;
       case "project.phase_changed":
-        if (this.s.project) this.s.project.phase = p.phase;
+        if (this.s.project) { if (p.phase) this.s.project.phase = p.phase; if (p.stage) this.s.project.stage = p.stage; }
         break;
-      case "task.created":
+      case "task.created": {
+        const parent = p.parent_id ?? (p.kind === "subtask" ? this.ensureFeature(e.project_id, now) : null);
         this.s.tasks.push({
-          id: e.task_id!, projectId: e.project_id, parentId: p.parent_id ?? null, kind: p.kind, title: p.title,
-          department: p.department, agent: p.agent ?? null, deps: p.deps ?? [], acceptance: p.acceptance ?? [],
-          input: p.input ?? "", status: "planning", place: "hq", attempts: 0, subagents: [], artifacts: [],
-          logs: [{ at: now, text: "建立任務" }], createdAt: now, accepted: false,
+          id: e.task_id!, projectId: e.project_id, parentId: parent, kind: p.kind ?? "subtask", title: p.title || e.task_id!,
+          department: p.department ?? "工程部", agent: p.agent ?? null, role: p.role, deps: p.deps ?? [],
+          acceptance: p.acceptance ?? [], input: p.input ?? "", status: "planning", place: "hq", attempts: 0,
+          subagents: [], artifacts: [], logs: [{ at: now, text: "建立任務" }], createdAt: now, accepted: false,
         });
         break;
+      }
       case "task.decomposed": {
         const subs = this.s.tasks.filter((x) => x.kind === "subtask").length;
         this.milestone({ title: "規劃完成", summary: `拆成 ${p.features} 個功能、${subs} 個子任務，並建立相依關係圖`, who: "總部（Claude Code）", check: "info" }, now);
@@ -107,18 +123,22 @@ export class Store {
         break;
       case "task.assigned":
         if (t) {
-          t.status = "dispatching"; t.agent = p.agent; t.model = p.model; t.sessionId = e.session_id;
-          log(t, `指派給 ${AGENTS[p.agent as AgentId].name}（${p.reason}）`);
-          if (p.from && p.from !== p.to) { t.place = "road"; move("dispatch", p.from, p.to, [t.id]); } else t.place = p.to;
+          const agent = (p.agent ?? t.agent) as AgentId;
+          t.status = "dispatching"; t.agent = agent; t.model = p.model ?? t.model; t.role = p.role ?? t.role; t.sessionId = e.session_id ?? t.sessionId;
+          log(t, `指派給 ${AGENTS[agent]?.name ?? agent}${p.role ? `（${p.role}）` : ""}${p.reason ? `：${p.reason}` : ""}`);
+          const from = (p.from ?? "queue") as PlaceId, to = (p.to ?? agent) as PlaceId;
+          if (from !== to) { t.place = "road"; move("dispatch", from, to, [t.id]); } else t.place = to;
         }
         break;
       case "agent.started":
-        if (t) { t.place = p.place ?? t.agent!; log(t, `agent session 啟動 ${e.session_id}`); }
+        if (t) { const at = p.place ?? t.agent; if (at) t.place = at; t.sessionId = e.session_id ?? t.sessionId; log(t, `agent session 啟動 ${e.session_id ?? ""}`); }
         break;
       case "task.started":
-        if (t) {
-          t.status = "running"; t.attempts = p.attempt ?? t.attempts; t.startedAt ??= now; t.blockedReason = undefined;
-          if (p.place) t.place = p.place; else if (t.place === "road") t.place = t.agent!;
+        if (projectScope) {
+          this.resolveProjectBlock(now, p.resolution || p.reason || "已繼續");
+        } else if (t) {
+          t.status = "running"; t.attempts = p.attempt ?? Math.max(t.attempts, 1); t.startedAt ??= now; t.blockedReason = undefined;
+          if (p.place) t.place = p.place; else if (t.place === "road" || t.place === "queue" || t.place === "hq") t.place = t.agent ?? t.place;
           log(t, p.resumed ? "繼續執行" : `開始執行（第 ${t.attempts} 次）`);
         }
         break;
@@ -132,39 +152,45 @@ export class Store {
         if (t) log(t, `› ${p.line}`);
         break;
       case "task.blocked":
-        if (t) {
+        if (projectScope) {
+          if (this.s.project) this.s.project.state = "awaiting";
+          this.milestone({ title: "專案受阻", summary: p.reason ?? "", who: "總部", check: "pending", limits: p.needs ? [`需要：${p.needs}`] : undefined }, now);
+        } else if (t) {
           t.status = p.approval ? "awaiting_approval" : "blocked";
           t.blockedReason = p.reason;
           log(t, `${p.approval ? "等待核准" : "受阻"}：${p.reason}`);
         }
         break;
-      case "approval.requested":
-        this.s.approvals.push({
-          id: p.approval_id, taskId: e.task_id, question: p.question, detail: p.detail, options: p.options,
-          recommended: p.recommended ?? 0, requestedAt: now,
-        });
-        if (this.s.project && !e.task_id) this.s.project.state = "awaiting";
-        if (this.s.project && e.task_id) this.s.project.state = "awaiting";
-        if (!e.task_id) move("project", "hq", "checkpoint", []);
-        this.milestone({ title: "等你決定", summary: p.question, who: "總部", check: "pending", taskId: e.task_id }, now);
+      case "approval.requested": {
+        const a: Approval = {
+          id: p.approval_id, taskId: e.task_id && e.task_id !== e.project_id ? e.task_id : undefined, question: p.question,
+          detail: p.detail ?? "", options: p.options ?? [], recommended: p.recommended ?? 0, requestedAt: now,
+        };
+        this.s.approvals.push(a);
+        if (this.s.project) this.s.project.state = "awaiting";
+        if (!a.taskId && !real) move("project", "hq", "checkpoint", []);
+        this.milestone({ title: "等你決定", summary: p.question, who: "總部", check: "pending", taskId: a.taskId }, now);
         break;
+      }
       case "approval.resolved": {
         const a = this.s.approvals.find((x) => x.id === p.approval_id);
-        if (a) { a.resolved = p.choice; a.resolvedAt = now; }
+        const choice = p.choice ?? (a ? a.options.indexOf(p.choice_label) : -1);
+        if (a) { a.resolved = choice >= 0 ? choice : 0; a.resolvedAt = now; }
         if (this.s.project && a && this.s.project.state === "awaiting" && !this.s.approvals.some((x) => x.resolved === undefined)) this.s.project.state = "running";
         const m = this.s.project?.milestones.find((x) => x.check === "pending" && x.title === "等你決定" && x.summary === a?.question);
-        if (m && a) { m.check = "passed"; m.title = "你已決定"; m.summary = `${a.question} → ${a.options[p.choice]}`; m.at = now; }
-        if (a && !a.taskId) move("project", "checkpoint", "queue", []);
+        if (m && a) { m.check = "passed"; m.title = "你已決定"; m.summary = `${a.question} → ${a.options[a.resolved ?? 0] ?? p.choice_label ?? ""}`; m.at = now; }
+        if (a && !a.taskId && !real) move("project", "checkpoint", "queue", []);
         break;
       }
       case "task.completed":
         if (t) {
-          t.status = "reviewing"; t.finishedAt = now; t.tokens = p.tokens; t.cost = p.cost;
+          t.status = "reviewing"; t.finishedAt = now; t.tokens = p.tokens ?? t.tokens; t.cost = p.cost ?? t.cost;
           log(t, "agent 回報完成（尚未驗收）");
+          if (p.result) log(t, `回報：${p.result}`);
         }
         break;
       case "agent.stopped":
-        if (t) log(t, `agent session 結束 ${e.session_id}`);
+        if (t) log(t, `agent session 結束 ${e.session_id ?? ""}`);
         break;
       case "artifact.created":
         if (t) { t.artifacts.push(p.name); log(t, `產出：${p.name}`); }
@@ -196,11 +222,22 @@ export class Store {
           }, now);
         }
         break;
+      case "milestone.recorded":
+        this.milestone({
+          title: p.title, summary: p.summary, who: p.actor ?? "總管", taskId: e.task_id && e.task_id !== e.project_id ? e.task_id : undefined,
+          check: p.check === "passed" ? "passed" : p.check === "failed" ? "failed" : "info",
+          evidence: p.evidence?.length ? p.evidence : undefined,
+          limits: [...(p.limits ?? []), ...(p.check === "unverified" ? ["尚未驗證"] : p.check === "partial" ? ["部分驗證"] : [])].filter(Boolean),
+        }, now);
+        break;
       case "artifact.transferred":
         if (t) { t.place = "road"; move("artifact", p.from, p.to, [t.id]); log(t, `成果送往${PLACE_LABEL[p.to as PlaceId]}`); }
         break;
       case "task.failed":
-        if (t) { t.status = "failed"; t.failure = p.reason; log(t, `失敗：${p.reason}`); }
+        if (projectScope) {
+          if (this.s.project) this.s.project.state = "interrupted";
+          this.milestone({ title: "專案失敗", summary: p.reason ?? "", who: "總管", check: "failed" }, now);
+        } else if (t) { t.status = "failed"; t.failure = p.reason; log(t, `失敗：${p.reason}`); }
         break;
       case "task.cancelled":
         if (t) { t.status = "cancelled"; t.place = "queue"; log(t, "已取消"); }
@@ -212,12 +249,35 @@ export class Store {
       case "project.delivered":
         if (this.s.project) {
           this.s.project.state = "delivered"; this.s.project.deliveredAt = now; this.s.project.phase = 7; this.s.project.report = p.report;
-          move("delivery", "qa", "delivery", this.s.tasks.filter((x) => x.kind === "subtask").map((x) => x.id));
-          this.milestone({ title: "已送達", summary: "所有子任務通過驗收，成果已統整回報", who: "總部", check: "passed", evidence: p.report?.files?.slice(0, 3) }, now);
+          if (p.report) move("delivery", "qa", "delivery", this.s.tasks.filter((x) => x.kind === "subtask").map((x) => x.id));
+          this.milestone({ title: "已送達", summary: p.summary || "所有子任務通過驗收，成果已統整回報", who: p.actor ?? "總部", check: "passed", evidence: p.report?.files?.slice(0, 3) ?? p.evidence }, now);
         }
         break;
     }
     this.persist();
+  }
+
+  private pushLog(e: OrqyEvent) {
+    this.s.events.unshift(e);
+    if (this.s.events.length > 600) this.s.events.length = 600;
+  }
+
+  /** 真實專案沒有「功能」層級，子任務都掛在以專案命名的一個功能底下，讓任務圖有一列可以放 */
+  private ensureFeature(projectId: string, now: number): string {
+    if (!this.task(projectId)) {
+      this.s.tasks.push({
+        id: projectId, projectId, parentId: null, kind: "feature", title: this.s.project?.title ?? projectId, department: "整合部",
+        agent: null, deps: [], acceptance: [], input: "", status: "planning", place: "hq", attempts: 0, subagents: [], artifacts: [],
+        logs: [], createdAt: now, accepted: false,
+      });
+    }
+    return projectId;
+  }
+
+  private resolveProjectBlock(now: number, how: string) {
+    const m = this.s.project?.milestones.find((x) => x.check === "pending" && x.title === "專案受阻");
+    if (m) { m.check = "passed"; m.title = "阻塞已解除"; m.summary = `${m.summary} → ${how}`; m.at = now; }
+    if (this.s.project && this.s.project.state === "awaiting" && !this.s.approvals.some((x) => x.resolved === undefined)) this.s.project.state = "running";
   }
 
   private milestone(m: Omit<Milestone, "id" | "at">, at: number) {

@@ -1,12 +1,11 @@
 // 中央的四種檢視（物流世界在 Park.tsx）：任務圖、追蹤、開發者、對話。全部讀同一份 State。
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Milestone, Project, Task } from "./model";
+import type { Milestone, Project, Task, Actions } from "./model";
 import { AGENTS, PHASES, STATUS_LABEL, fmtClock } from "./model";
 import type { Selection } from "./Park";
 import { LogoMark } from "./Park";
 import type { State } from "./store";
-import type { MockGenerator } from "./mock";
-import { Agent, I, Src, StatusChip, StatusDot, tone } from "./ui";
+import { Agent, I, Src, StatusChip, StatusDot, tone, useSource } from "./ui";
 
 type Pick = (x: Selection) => void;
 
@@ -143,7 +142,7 @@ function orderStep(p: Project) {
   return 0;
 }
 
-export function TrackingView({ s, mock, onSelect, onClear }: { s: State; mock: MockGenerator; onSelect: Pick; onClear: () => void }) {
+export function TrackingView({ s, mock, onSelect, onClear }: { s: State; mock: Actions; onSelect: Pick; onClear: () => void }) {
   const live = s.project;
   const [tab, setTab] = useState<TrackTab>(() =>
     live && live.state !== "delivered" && live.state !== "interrupted" ? (live.state === "awaiting" ? "awaiting" : "running") : s.archive.length ? "done" : "running");
@@ -213,7 +212,7 @@ function TaskItem({ t, note, onSelect }: { t: Task; note: string; onSelect: Pick
   );
 }
 
-function OrderDetail({ p, s, live, mock, onSelect }: { p: Project; s: State; live: boolean; mock: MockGenerator; onSelect: Pick }) {
+function OrderDetail({ p, s, live, mock, onSelect }: { p: Project; s: State; live: boolean; mock: Actions; onSelect: Pick }) {
   const step = orderStep(p);
   const stopped = p.state === "interrupted";
   const rollup = live ? s.tasks.filter((t) => t.kind === "subtask").map((t) => ({ id: t.id, title: t.title, agent: t.agent, status: t.status, accepted: t.accepted, attempts: t.attempts })) : p.rollup ?? [];
@@ -231,7 +230,7 @@ function OrderDetail({ p, s, live, mock, onSelect }: { p: Project; s: State; liv
             {!live && " 這是之前的紀錄。"}
           </p>
         </div>
-        <Src kind="mock" />
+        <Src kind={p.source === "real" ? "real" : "mock"} />
       </header>
 
       <ol className={`oq-ship ${stopped ? "stopped" : ""}`} aria-label="配送進度">
@@ -270,7 +269,7 @@ function OrderDetail({ p, s, live, mock, onSelect }: { p: Project; s: State; liv
               <dt>目標</dt><dd>{p.goal}</dd>
               <dt>完成條件</dt><dd><ul className="oq-ul">{p.acceptance.map((x) => <li key={x}>{x}</li>)}</ul></dd>
               <dt>範圍</dt><dd><ul className="oq-ul">{p.scope.map((x) => <li key={x}>{x}</li>)}</ul></dd>
-              <dt>預算上限</dt><dd>US${p.budgetUsd} <Src kind="mock" /></dd>
+              <dt>預算上限</dt><dd>{p.budgetUsd ? <>US${p.budgetUsd} <Src kind={p.source === "real" ? "real" : "mock"} /></> : <Src kind="unavailable" />}</dd>
               {p.revisions > 0 && <><dt>退回修正</dt><dd>{p.revisions} 次</dd></>}
             </dl>
           </section>
@@ -324,6 +323,7 @@ function MilestoneRow({ m, onSelect }: { m: Milestone; onSelect: Pick }) {
 
 // ---------- 開發者：session、終端機紀錄、產出、diff ----------
 export function DeveloperView({ s, sel, onSelect }: { s: State; sel: Selection; onSelect: Pick }) {
+  const source = useSource();
   const sessions = s.tasks.filter((t) => t.sessionId);
   const selId = sel?.kind === "task" ? sel.id : sel?.kind === "worker" ? sel.taskId : null;
   const cur = sessions.find((t) => t.id === selId) ?? sessions.find((t) => t.status === "running") ?? sessions[0];
@@ -346,7 +346,7 @@ export function DeveloperView({ s, sel, onSelect }: { s: State; sel: Selection; 
           <span className="oq-cli">{AGENTS[cur.agent!].cli}</span>
           <span className="oq-term-title">{cur.sessionId}</span>
           <StatusChip status={cur.status} />
-          <Src kind="mock" />
+          <Src kind="auto" />
         </div>
         <div className="oq-term" ref={term} role="log" aria-label="終端機紀錄">
           {cur.logs.map((l, i) => (
@@ -359,8 +359,8 @@ export function DeveloperView({ s, sel, onSelect }: { s: State; sel: Selection; 
             {cur.artifacts.length ? <ul className="oq-ul">{cur.artifacts.map((a) => <li key={a}><code>{a}</code></li>)}</ul> : <p className="oq-quiet">還沒有產出。</p>}
           </section>
           <section className="oq-grow">
-            <h3>Diff <Src kind="mock" /></h3>
-            {cur.artifacts.length ? (
+            <h3>Diff <Src kind={source === "real" ? "unavailable" : "mock"} /></h3>
+            {source === "real" ? <p className="oq-quiet">Orchestrator 沒有提供逐檔變更事件，要看 diff 請到該 worker 的 worktree 分支。</p> : cur.artifacts.length ? (
               <pre className="oq-diff">{cur.artifacts.map((a) => `diff --git a/${a} b/${a}\n`).join("")}{outLines.map((l) => `+ ${l}\n`).join("")}{"\n示範內容：不是實際檔案的變更"}</pre>
             ) : <p className="oq-quiet">任務回報完成後才會有 diff。</p>}
           </section>
@@ -371,7 +371,7 @@ export function DeveloperView({ s, sel, onSelect }: { s: State; sel: Selection; 
 }
 
 // ---------- 對話 ----------
-export function ConversationView({ s, mock, onSelect }: { s: State; mock: MockGenerator; onSelect: Pick }) {
+export function ConversationView({ s, mock, onSelect }: { s: State; mock: Actions; onSelect: Pick }) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [s.chat.length]);
   if (!s.chat.length) return <div className="oq-empty-view"><p>你只需要跟總部說話。在下方指令列描述需求，總部會回覆計畫、在需要時問你，最後交付報告。</p></div>;

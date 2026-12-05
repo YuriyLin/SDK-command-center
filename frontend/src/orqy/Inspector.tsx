@@ -1,10 +1,9 @@
 // 右側 Inspector：點世界、任務圖、追蹤裡的任何東西，都在這裡看細節。
-import type { AgentId, PlaceId, Task, TaskStatus, Transfer } from "./model";
+import type { Actions, AgentId, PlaceId, Task, TaskStatus, Transfer } from "./model";
 import { AGENTS, AGENT_IDS, PHASES, PLACE_LABEL, PLACE_ROLE, fmtClock } from "./model";
-import type { MockGenerator } from "./mock";
 import type { Selection } from "./Park";
 import type { State } from "./store";
-import { Agent, I, Src, StatusChip, StatusDot } from "./ui";
+import { Agent, I, Src, StatusChip, StatusDot, useSource } from "./ui";
 import { featureStatus, knownProgress } from "./views";
 
 type Pick = (x: Selection) => void;
@@ -13,7 +12,7 @@ const TRUCK_LABEL: Record<Transfer["kind"], string> = {
   project: "專案貨櫃車", dispatch: "派送車", review: "送審車", revision: "退回車", artifact: "成果運送車", module: "模組運送車", delivery: "交付車",
 };
 
-export default function Inspector({ s, sel, onSelect, mock }: { s: State; sel: Selection; onSelect: Pick; mock: MockGenerator }) {
+export default function Inspector({ s, sel, onSelect, mock }: { s: State; sel: Selection; onSelect: Pick; mock: Actions }) {
   let body;
   if (!sel) body = <Overview s={s} onSelect={onSelect} />;
   else if (sel.kind === "task" || sel.kind === "worker") {
@@ -41,6 +40,7 @@ function Gone({ text = "這個項目已經不在了。" }: { text?: string }) {
 
 function Overview({ s, onSelect }: { s: State; onSelect: Pick }) {
   const p = s.project;
+  const source = useSource();
   if (!p) {
     return (
       <>
@@ -80,7 +80,7 @@ function Overview({ s, onSelect }: { s: State; onSelect: Pick }) {
       <dl className="oq-dl">
         <dt>階段</dt><dd>{PHASES[p.phase - 1]}</dd>
         <dt>退回修正</dt><dd>{p.revisions} 次</dd>
-        <dt>花費</dt><dd>US${cost.toFixed(2)} <Src kind="mock" /></dd>
+        <dt>花費</dt><dd>{source === "real" && !cost ? <Src kind="unavailable" /> : <>US${cost.toFixed(2)} <Src kind="auto" /></>}</dd>
       </dl>
       {pending.length > 0 && (
         <>
@@ -99,7 +99,7 @@ function Overview({ s, onSelect }: { s: State; onSelect: Pick }) {
   );
 }
 
-function TaskView({ s, t, onSelect, mock, sub }: { s: State; t: Task; onSelect: Pick; mock: MockGenerator; sub?: string }) {
+function TaskView({ s, t, onSelect, mock, sub }: { s: State; t: Task; onSelect: Pick; mock: Actions; sub?: string }) {
   const parent = t.parentId ? s.tasks.find((x) => x.id === t.parentId) : null;
   const kids = s.tasks.filter((x) => x.parentId === t.id);
   const status = t.kind === "feature" ? featureStatus(s, t) : t.status;
@@ -126,16 +126,16 @@ function TaskView({ s, t, onSelect, mock, sub }: { s: State; t: Task; onSelect: 
         {parent && <><dt>父任務</dt><dd><button className="oq-link" onClick={() => onSelect({ kind: "task", id: parent.id })}>{parent.id} {parent.title}</button></dd></>}
         <dt>部門</dt><dd>{t.department}</dd>
         {t.kind === "subtask" && <>
-          <dt>Provider</dt><dd><Agent id={t.agent} /></dd>
-          <dt>模型</dt><dd>{t.model ? <><code>{t.model}</code> <Src kind="mock" /></> : NA}</dd>
+          <dt>Provider</dt><dd><Agent id={t.agent} />{t.role ? <span className="oq-quiet">　Role：{t.role}</span> : null}</dd>
+          <dt>模型</dt><dd>{t.model ? <><code>{t.model}</code> <Src kind="auto" /></> : NA}</dd>
           <dt>Session</dt><dd>{t.sessionId ? <code>{t.sessionId}</code> : <span className="oq-quiet">尚未建立</span>}</dd>
           <dt>位置</dt><dd>{t.place === "road" ? "運送中" : PLACE_LABEL[t.place]}</dd>
           <dt>依賴</dt><dd>{t.deps.length ? t.deps.map((d) => { const x = s.tasks.find((y) => y.id === d); return <button key={d} className="oq-dep" onClick={() => onSelect({ kind: "task", id: d })}>{x && <StatusDot status={x.status} />}{d}</button>; }) : "無"}</dd>
           <dt>嘗試</dt><dd>{t.attempts || "—"} 次</dd>
           <dt>審查者</dt><dd>{t.reviewer ? <Agent id={t.reviewer} /> : <span className="oq-quiet">尚未送審</span>}</dd>
           <dt>時間</dt><dd>{t.startedAt !== undefined ? `${fmtClock(t.startedAt)} 開始` : "未開始"}{t.finishedAt !== undefined ? `，${fmtClock(t.finishedAt)} 回報` : ""}</dd>
-          <dt>Tokens</dt><dd>{t.tokens ? <>{t.tokens.toLocaleString()} <Src kind="mock" /></> : t.finishedAt ? NA : <span className="oq-quiet">完成後統計</span>}</dd>
-          <dt>成本</dt><dd>{t.cost !== undefined ? <>US${t.cost.toFixed(2)} <Src kind="mock" /></> : <span className="oq-quiet">完成後統計</span>}</dd>
+          <dt>Tokens</dt><dd>{t.tokens ? <>{t.tokens.toLocaleString()} <Src kind="auto" /></> : t.finishedAt ? NA : <span className="oq-quiet">完成後統計</span>}</dd>
+          <dt>成本</dt><dd>{t.cost !== undefined ? <>US${t.cost.toFixed(2)} <Src kind="auto" /></> : <span className="oq-quiet">完成後統計</span>}</dd>
         </>}
       </dl>
       {kids.length > 0 && <>
@@ -161,6 +161,7 @@ function TaskView({ s, t, onSelect, mock, sub }: { s: State; t: Task; onSelect: 
 }
 
 function PlaceView({ s, id, onSelect }: { s: State; id: PlaceId; onSelect: Pick }) {
+  const source = useSource();
   const isAgent = (AGENT_IDS as string[]).includes(id);
   const here = s.tasks.filter((t) => t.kind === "subtask" && (isAgent ? t.agent === id && t.place === id : t.place === id));
   const a = isAgent ? AGENTS[id as AgentId] : null;
@@ -172,7 +173,7 @@ function PlaceView({ s, id, onSelect }: { s: State; id: PlaceId; onSelect: Pick 
       {a && (
         <dl className="oq-dl">
           <dt>CLI</dt><dd><code>{a.cli}</code></dd>
-          <dt>連線</dt><dd><Src kind="mock" /> 未連接真實 CLI</dd>
+          <dt>連線</dt><dd>{source === "real" ? <><Src kind="real" /> 由 Orchestrator 回報</> : <><Src kind="mock" /> 未連接真實 CLI</>}</dd>
           <dt>模型</dt><dd><code>{a.model}</code></dd>
           <dt>容量</dt><dd>{active}/{a.capacity} 個 session</dd>
           <dt>擅長</dt><dd>{a.strengths.join("、")}</dd>
@@ -210,7 +211,7 @@ function TruckView({ s, k, onSelect }: { s: State; k: Transfer; onSelect: Pick }
   );
 }
 
-function ApprovalView({ s, id, mock, onSelect }: { s: State; id: string; mock: MockGenerator; onSelect: Pick }) {
+function ApprovalView({ s, id, mock, onSelect }: { s: State; id: string; mock: Actions; onSelect: Pick }) {
   const a = s.approvals.find((x) => x.id === id)!;
   return (
     <>

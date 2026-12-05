@@ -1,5 +1,6 @@
 // 共用小元件：狀態標記、資料來源標記、事件描述、圖示
 import type { ReactNode } from "react";
+import { createContext, useContext } from "react";
 import type { OrqyEvent, TaskStatus } from "./model";
 import { AGENTS, PHASES, PLACE_LABEL, STATUS_LABEL } from "./model";
 import type { AgentId, PlaceId } from "./model";
@@ -34,10 +35,16 @@ export function StatusGlyph({ status }: { status: TaskStatus }) {
   return <svg {...p} strokeWidth={2.4}><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></svg>;
 }
 
+/** 目前畫面的資料來源。Src kind="auto" 依目前模式標成「模擬」或「即時」；kind="mock" 永遠是模擬 */
+export const SourceCtx = createContext<"mock" | "real">("mock");
+export const useSource = () => useContext(SourceCtx);
+
 /** 資料來源：模擬、真實、無法取得，三種一定要分得出來 */
-export function Src({ kind }: { kind: "mock" | "real" | "unavailable" }) {
-  const label = kind === "mock" ? "模擬" : kind === "real" ? "即時" : "無法取得";
-  return <span className={`oq-src ${kind}`}>{label}</span>;
+export function Src({ kind }: { kind: "mock" | "real" | "unavailable" | "auto" }) {
+  const ctx = useSource();
+  const k = kind === "auto" ? ctx : kind;
+  const label = k === "mock" ? "模擬" : k === "real" ? "即時" : "無法取得";
+  return <span className={`oq-src ${k}`}>{label}</span>;
 }
 
 export function Agent({ id }: { id: AgentId | null | undefined }) {
@@ -75,6 +82,8 @@ export function describe(e: OrqyEvent): { text: string; tone?: "ok" | "warn" | "
     case "approval.requested": return { text: `等你決定：${p.question}`, tone: "warn" };
     case "approval.resolved": return { text: `已決定 ${p.approval_id}`, tone: "ok" };
     case "project.delivered": return { text: "專案交付完成", tone: "ok" };
+    case "milestone.recorded": return { text: `里程碑：${p.title}`, tone: p.check === "passed" ? "ok" : p.check === "failed" ? "bad" : undefined };
+    case "system.connection": return p.connected ? { text: "與 Orchestrator 連線", tone: "ok" } : { text: `與 Orchestrator 斷線${p.error ? `：${p.error}` : ""}`, tone: "warn" };
   }
 }
 

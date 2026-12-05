@@ -1,20 +1,27 @@
 import "./orqy.css";
+import { getToken } from "../api";
 import type { JSX } from "react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Inspector from "./Inspector";
 import { MockGenerator, SAMPLE_PROMPTS } from "./mock";
 import type { EventType } from "./model";
+import type { Actions } from "./model";
 import { AGENTS, PHASES, fmtClock } from "./model";
 import type { Selection } from "./Park";
 import Park, { LogoMark } from "./Park";
 import type { State } from "./store";
 import { Store } from "./store";
-import { I, describe } from "./ui";
+import { LiveSource, liveActions } from "./live";
+import type { LiveStatus } from "./live";
+import { I, SourceCtx, describe } from "./ui";
 import { ConversationView, DagView, DeveloperView, TrackingView } from "./views";
 
 // 單一事件來源：Mock Event Generator → Store → 所有檢視。換成真實後端時只換掉 generator。
 const store = new Store();
 const mock = new MockGenerator(store);
+const token = () => getToken();
+const liveSrc = new LiveSource(store, token);
+const liveAct = liveActions(token);
 
 function useStore() {
   const [, setN] = useState(0);
@@ -41,21 +48,45 @@ export default function OrqyApp() {
   const [view, setView] = useState<View>("world");
   const [reduced, setReduced] = useReducedMotion();
   const [toast, setToast] = useState<string | null>(null);
+  const [mode, setMode] = useState<"demo" | "live">("demo");
+  const [, setLiveTick] = useState(0);
+  useEffect(() => { liveSrc.onStatus(() => setLiveTick((n) => n + 1)); }, []);
   const [dockOpen, setDockOpen] = useState(true);
   // 事件區在世界與任務圖預設展開；其他檢視需要空間，預設收起
   useEffect(() => { setDockOpen(view === "world" || view === "graph"); }, [view]);
 
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   useEffect(() => {
     let raf = 0, last = performance.now();
-    const loop = (t: number) => { mock.advance(Math.min(100, t - last)); last = t; raf = requestAnimationFrame(loop); };
+    const loop = (t: number) => {
+      if (modeRef.current === "live") { liveSrc.advance(); store.notify(); } else mock.advance(Math.min(100, t - last));
+      last = t; raf = requestAnimationFrame(loop);
+    };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
   }, []);
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(null), 5000); return () => clearTimeout(id); }, [toast]);
 
+  const switchMode = async (m: "demo" | "live") => {
+    if (m === mode) return;
+    setSel(null);
+    if (m === "live") {
+      if (!(await liveSrc.probe())) { setToast(`無法連到 ORQY 後端：${liveSrc.error ?? "未知原因"}。真實模式需要在本機啟動後端並登入。`); return; }
+      mock.reset();
+      setMode("live");
+      liveSrc.start();
+    } else {
+      liveSrc.stop();
+      mock.reset();
+      setMode("demo");
+    }
+  };
+
   const p = s.project;
   const pending = s.approvals.filter((a) => a.resolved === undefined);
-  const live = mock.running;
+  const live = mode === "demo" && mock.running;
+  const actions: Actions = mode === "live" ? liveAct : mock;
 
   const run = (text: string) => {
     const q = text.trim();
@@ -71,26 +102,39 @@ export default function OrqyApp() {
   };
 
   return (
+    <SourceCtx.Provider value={mode === "live" ? "real" : "mock"}>
     <div className="oq">
       <Rail view={view} setView={setView} />
       <main className="oq-main">
         <header className="oq-top">
           <div className="oq-top-title">
             <h1>{p?.title ?? "物流園區"}</h1>
-            <span className="oq-demo" title="所有車輛、工作人員、事件與數字都由瀏覽器內的 Mock Event Generator 產生，沒有呼叫任何 CLI、沒有讀寫任何檔案">
-              示範模式：模擬事件，未連接任何 CLI
-            </span>
+            {mode === "demo" ? (
+              <span className="oq-demo" title="所有車輛、工作人員、事件與數字都由瀏覽器內的 Mock Event Generator 產生，沒有呼叫任何 CLI、沒有讀寫任何檔案">
+                示範模式：模擬事件，未連接任何 CLI
+              </span>
+            ) : <LiveBadge status={liveSrc.status} lastSeq={liveSrc.lastSeq} error={liveSrc.error} />}
           </div>
           <div className="oq-controls">
-            <button className="oq-btn secondary" disabled={!live} onClick={() => mock.setPaused(!mock.paused)}>
-              {mock.paused && live ? <><I.play />繼續</> : <><I.pause />暫停</>}
-            </button>
-            <button className="oq-btn ghost" disabled={!p} onClick={() => { mock.reset(); setSel(null); }}>重設</button>
-            <div className="oq-seg" role="group" aria-label="模擬速度">
-              {[1, 2, 4].map((v) => <button key={v} aria-pressed={mock.speed === v} onClick={() => mock.setSpeed(v)}>{v}×</button>)}
+            <div className="oq-seg" role="group" aria-label="事件來源">
+              <button aria-pressed={mode === "demo"} onClick={() => switchMode("demo")}>示範</button>
+              <button aria-pressed={mode === "live"} onClick={() => switchMode("live")}>真實</button>
             </div>
+            {mode === "demo" ? (
+              <>
+                <button className="oq-btn secondary" disabled={!live} onClick={() => mock.setPaused(!mock.paused)}>
+                  {mock.paused && live ? <><I.play />繼續</> : <><I.pause />暫停</>}
+                </button>
+                <button className="oq-btn ghost" disabled={!p} onClick={() => { mock.reset(); setSel(null); }}>重設</button>
+                <div className="oq-seg" role="group" aria-label="模擬速度">
+                  {[1, 2, 4].map((v) => <button key={v} aria-pressed={mock.speed === v} onClick={() => mock.setSpeed(v)}>{v}×</button>)}
+                </div>
+              </>
+            ) : (
+              <button className="oq-btn ghost" onClick={() => { store.reset(); setSel(null); liveSrc.stop(); liveSrc.start(); }} title="清掉畫面，從第一個事件重播，用來確認狀態可以完整重建">重新同步</button>
+            )}
             <label className="oq-toggle"><input type="checkbox" checked={reduced} onChange={(e) => setReduced(e.target.checked)} />減少動態</label>
-            <span className="oq-clock" aria-label="模擬時間">{fmtClock(s.clock)}</span>
+            <span className="oq-clock" aria-label={mode === "demo" ? "模擬時間" : "距離第一個事件"}>{fmtClock(s.clock)}</span>
           </div>
         </header>
 
@@ -102,7 +146,7 @@ export default function OrqyApp() {
               </button>
             ))}
           </div>
-          <Phases phase={p?.phase ?? 0} revisions={p?.revisions ?? 0} delivered={p?.state === "delivered"} />
+          {p?.source === "real" ? <span className="oq-stage-name">{p.stage ? `階段：${p.stage}` : "階段：總管尚未回報"}</span> : <Phases phase={p?.phase ?? 0} revisions={p?.revisions ?? 0} delivered={p?.state === "delivered"} />}
         </div>
 
         {pending.length > 0 && (
@@ -115,21 +159,23 @@ export default function OrqyApp() {
           {view === "world" && (
             <div className="oq-world">
               <Park s={s} sel={sel} onSelect={setSel} reduced={reduced} />
-              {!p && <StartCard onStart={(t) => run(t)} />}
+              {!p && mode === "demo" && <StartCard onStart={(t) => run(t)} />}
+              {!p && mode === "live" && <LiveEmpty status={liveSrc.status} />}
               <Legend />
             </div>
           )}
           {view === "graph" && <DagView s={s} sel={sel} onSelect={setSel} />}
-          {view === "track" && <TrackingView s={s} mock={mock} onSelect={setSel} onClear={() => store.clearArchive()} />}
+          {view === "track" && <TrackingView s={s} mock={actions} onSelect={setSel} onClear={() => store.clearArchive()} />}
           {view === "dev" && <DeveloperView s={s} sel={sel} onSelect={setSel} />}
-          {view === "chat" && <ConversationView s={s} mock={mock} onSelect={setSel} />}
+          {view === "chat" && <ConversationView s={s} mock={actions} onSelect={setSel} />}
         </section>
 
         <Dock s={s} onSelect={setSel} open={dockOpen} setOpen={setDockOpen} />
-        <CommandBar onRun={run} running={live} toast={toast} onToast={() => setToast(null)} />
+        <CommandBar onRun={run} running={live} toast={toast} onToast={() => setToast(null)} disabled={mode === "live"} />
       </main>
-      <Inspector s={s} sel={sel} onSelect={setSel} mock={mock} />
+      <Inspector s={s} sel={sel} onSelect={setSel} mock={actions} />
     </div>
+    </SourceCtx.Provider>
   );
 }
 
@@ -276,7 +322,7 @@ function Mapping() {
 }
 
 // ---------- 底部指令列 ----------
-function CommandBar({ onRun, running, toast, onToast }: { onRun: (t: string) => void; running: boolean; toast: string | null; onToast: () => void }) {
+function CommandBar({ onRun, running, toast, onToast, disabled }: { onRun: (t: string) => void; running: boolean; toast: string | null; onToast: () => void; disabled?: boolean }) {
   const [text, setText] = useState("");
   const ref = useRef<HTMLInputElement>(null);
   const hints = running ? ["進度", `${AGENTS.codex.cli} 在做什麼`] : [];
@@ -285,10 +331,28 @@ function CommandBar({ onRun, running, toast, onToast }: { onRun: (t: string) => 
     <form className="oq-cmd" onSubmit={(e) => { e.preventDefault(); submit(text); }}>
       {toast && <button type="button" className="oq-toast" onClick={onToast}><LogoMark size={18} />{toast}</button>}
       <span className="oq-cmd-mark"><LogoMark size={20} /></span>
-      <input ref={ref} value={text} onChange={(e) => setText(e.target.value)} aria-label="給總部的指令"
-        placeholder={running ? "問總部，例如「進度」或「codex 在做什麼」" : "描述你想完成的事，按 Enter 開始模擬"} />
+      <input ref={ref} value={text} onChange={(e) => setText(e.target.value)} aria-label="給總部的指令" disabled={disabled}
+        placeholder={disabled ? "真實模式的指令還沒接上總管。要下需求，請到「對話」頁跟總管說" : running ? "問總部，例如「進度」或「codex 在做什麼」" : "描述你想完成的事，按 Enter 開始模擬"} />
       {hints.map((h) => <button key={h} type="button" className="oq-hint" onClick={() => submit(h)}>{h}</button>)}
-      <button className="oq-btn primary" disabled={!text.trim()}><I.send />{running ? "送出" : "開始"}</button>
+      <button className="oq-btn primary" disabled={disabled || !text.trim()}><I.send />{running ? "送出" : "開始"}</button>
     </form>
+  );
+}
+
+function LiveBadge({ status, lastSeq, error }: { status: LiveStatus; lastSeq: number; error: string | null }) {
+  const text: Record<LiveStatus, string> = {
+    idle: "真實模式：未連線", connecting: "真實模式：連線中", syncing: "真實模式：補齊事件中", live: `真實事件：已同步（序號 ${lastSeq}）`,
+    offline: `真實模式：已斷線，自動重連中${error ? `（${error}）` : ""}`, unavailable: `真實模式：無法連線${error ? `（${error}）` : ""}`,
+  };
+  return <span className={`oq-live ${status}`} role="status">{text[status]}</span>;
+}
+
+function LiveEmpty({ status }: { status: LiveStatus }) {
+  return (
+    <div className="oq-start">
+      <h2>{status === "live" ? "還沒有任何真實任務" : "正在連線"}</h2>
+      <p>真實模式只顯示後端實際收到的事件，不會自己編造。請到「對話」頁跟總管說明需求，總管開始追蹤任務後，園區就會出現第一個專案。</p>
+      <p className="oq-quiet">事件來源是 Orchestrator 的即時事件與任務追蹤。拿不到的資料會標「無法取得」。</p>
+    </div>
   );
 }
