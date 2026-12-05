@@ -1,0 +1,153 @@
+"""FastAPI 入口：REST 派工 / 查詢 + WebSocket 即時事件。
+
+啟動：  cd backend && python -m app
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .bus import EventBus
+from .config import REPO_ROOT, Settings, load_settings
+from .models import Event, Task, TaskCreate
+from .store import Store
+from .tasks import TaskError, TaskManager
+
+
+class FollowUp(BaseModel):
+    prompt: str = Field(min_length=1)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or load_settings()
+    store = Store(settings.db_path)
+    store.mark_interrupted()
+    bus = EventBus(store)
+    manager: TaskManager | None = None
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        nonlocal manager
+        manager = TaskManager(settings, store, bus)
+        app.state.manager = manager
+        yield
+        for task_id in list(manager._running):
+            await manager.cancel(task_id)
+
+    app = FastAPI(title="SDK Command Center", lifespan=lifespan)
+    app.state.settings = settings
+
+    def check_token(token: str | None) -> None:
+        if not settings.token:
+            return  # 沒設定 token 時不檢查（只建議在測試時這樣做）
+        if not token or not hmac.compare_digest(token, settings.token):
+            raise HTTPException(401, "缺少或錯誤的 CC_TOKEN")
+
+    def auth(x_cc_token: str | None = Header(default=None)) -> None:
+        check_token(x_cc_token)
+
+    def mgr() -> TaskManager:
+        assert manager is not None
+        return manager
+
+    def handle(fn, *args):
+        try:
+            return fn(*args)
+        except TaskError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    # ---------- agents / 設定 ----------
+    @app.get("/api/agents", dependencies=[Depends(auth)])
+    async def list_agents():
+        m = mgr()
+        results = await asyncio.gather(*(a.health() for a in m.adapters.values()))
+        return [
+            {"name": a.name, "label": a.label, "supports_resume": a.supports_resume,
+             "supports_mcp": a.supports_mcp, "health": h}
+            for a, h in zip(m.adapters.values(), results)
+        ]
+
+    @app.get("/api/scripts", dependencies=[Depends(auth)])
+    def list_scripts():
+        return [{"name": n, "description": s.description, "command": s.command}
+                for n, s in settings.scripts.items()]
+
+    @app.get("/api/mcp", dependencies=[Depends(auth)])
+    def list_mcp():
+        return [{"name": n, "command": s.command, "args": s.args} for n, s in settings.mcp_servers.items()]
+
+    # ---------- 任務 ----------
+    @app.post("/api/tasks", response_model=Task, dependencies=[Depends(auth)])
+    async def create_task(req: TaskCreate):
+        return handle(mgr().create, req)
+
+    @app.get("/api/tasks", response_model=list[Task], dependencies=[Depends(auth)])
+    def list_tasks(limit: int = 200):
+        return store.list_tasks(limit)
+
+    @app.get("/api/tasks/{task_id}", response_model=Task, dependencies=[Depends(auth)])
+    def get_task(task_id: str):
+        return handle(mgr()._get, task_id)
+
+    @app.get("/api/tasks/{task_id}/events", response_model=list[Event], dependencies=[Depends(auth)])
+    def get_events(task_id: str, after: int = 0):
+        handle(mgr()._get, task_id)
+        return store.list_events(task_id, after)
+
+    @app.post("/api/tasks/{task_id}/cancel", response_model=Task, dependencies=[Depends(auth)])
+    async def cancel_task(task_id: str):
+        try:
+            return await mgr().cancel(task_id)
+        except TaskError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/tasks/{task_id}/followup", response_model=Task, dependencies=[Depends(auth)])
+    async def follow_up(task_id: str, body: FollowUp):
+        return handle(mgr().follow_up, task_id, body.prompt)
+
+    @app.get("/api/tasks/{task_id}/files/{path:path}", dependencies=[Depends(auth)])
+    def get_file(task_id: str, path: str):
+        task = handle(mgr()._get, task_id)
+        root = Path(task.workdir).resolve()
+        target = (root / path).resolve()
+        if root not in target.parents or not target.is_file():
+            raise HTTPException(404, "找不到檔案")
+        return FileResponse(target)
+
+    @app.post("/api/scripts/{name}/run", response_model=Task, dependencies=[Depends(auth)])
+    async def run_script(name: str):
+        return handle(mgr().run_script, name)
+
+    # ---------- WebSocket ----------
+    @app.websocket("/ws")
+    async def ws(websocket: WebSocket, token: str | None = Query(default=None)):
+        try:
+            check_token(token)
+        except HTTPException:
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        q = bus.subscribe()
+        try:
+            while True:
+                event = await q.get()
+                await websocket.send_text(event.model_dump_json())
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            bus.unsubscribe(q)
+
+    # ---------- 前端（第 3 步） ----------
+    dist = REPO_ROOT / "frontend" / "dist"
+    if dist.is_dir():
+        app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")
+
+    return app
