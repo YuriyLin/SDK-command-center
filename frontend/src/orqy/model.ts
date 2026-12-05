@@ -26,7 +26,7 @@ export type EventType =
   | "project.created" | "project.phase_changed" | "project.delivered"
   | "task.created" | "task.decomposed" | "task.queued" | "task.assigned" | "task.started" | "task.blocked"
   | "task.completed" | "task.failed" | "task.cancelled"
-  | "agent.started" | "agent.stopped" | "agent.output"
+  | "agent.started" | "agent.stopped" | "agent.output" | "agent.error"
   | "subagent.spawned" | "subagent.completed"
   | "artifact.created" | "artifact.transferred"
   | "review.requested" | "review.passed" | "review.failed" | "revision.requested"
@@ -57,6 +57,8 @@ export interface Task {
   reviewer?: AgentId;
   blockedReason?: string;
   failure?: string;
+  /** agent 執行環境的錯誤（例如 provider 401），和審查失敗分開 */
+  error?: string;
   artifacts: string[];
   logs: { at: number; text: string }[];
   tokens?: number; // 模擬值

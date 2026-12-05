@@ -115,6 +115,7 @@ function TaskView({ s, t, onSelect, mock, sub }: { s: State; t: Task; onSelect: 
       )}
       {t.blockedReason && (t.status === "blocked" || t.status === "awaiting_approval") && <div className="oq-note warn">{t.blockedReason}</div>}
       {t.failure && t.status !== "completed" && <div className="oq-note bad">審查未通過：{t.failure}</div>}
+      {t.error && <div className="oq-note bad" role="alert">Agent 錯誤：{t.error}</div>}
       {approval && (
         <div className="oq-decision">
           <strong>{approval.question}</strong><span>{approval.detail}</span>

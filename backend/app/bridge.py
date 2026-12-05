@@ -80,6 +80,7 @@ class Relay:
         self.error: str | None = None
         self._retry_max = retry_max
         self._task: asyncio.Task | None = None
+        self._activity: dict[str, str] = {}  # session → 上一次的 activity 狀態
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._run())
@@ -109,6 +110,7 @@ class Relay:
                         continue
                     self.hub.publish({"kind": "ao_event", "event": ev})
                     await self._sync_delegation(ev)
+                    await self._fetch_activities(ev)
                 raise AOError("事件串流結束")
             except asyncio.CancelledError:
                 raise
@@ -119,6 +121,36 @@ class Relay:
                     self.hub.publish({"kind": "ao_status", **self.status()})
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, self._retry_max)
+
+    async def _fetch_activities(self, ev: dict) -> None:
+        """AO 的事件串流沒有權限核准與 provider 錯誤，只有 activity 狀態（waiting_input 等）。
+        session 進入或離開 waiting_input、停下或結束時，去讀對話的 activities 補上這些資訊。"""
+        if ev.get("type") != "session_updated":
+            return
+        payload = ev.get("payload") or {}
+        session_id = ev.get("sessionId") or payload.get("id")
+        activity = payload.get("activity")
+        if isinstance(activity, dict):
+            activity = activity.get("state")
+        if not session_id or not activity:
+            return
+        prev = self._activity.get(session_id)
+        if activity == prev:
+            return
+        self._activity[session_id] = activity
+        if "waiting_input" not in (activity, prev) and activity not in ("idle", "exited"):
+            return
+        try:
+            conv = await self.ao.conversation(session_id, limit=100)
+        except AOError as exc:
+            log.debug("讀取 activities 失敗：%s", exc)
+            return
+        acts = [a for a in conv.get("activities") or []
+                if a.get("activityKind") == "approval"
+                or (a.get("detail") or {}).get("event") == "provider.failure"]
+        if acts:
+            self.hub.publish({"kind": "ao_activities", "session_id": session_id,
+                              "project_id": ev.get("projectId"), "activities": acts})
 
     async def _sync_delegation(self, ev: dict) -> None:
         if ev.get("type") not in ("session_updated", "session_created"):

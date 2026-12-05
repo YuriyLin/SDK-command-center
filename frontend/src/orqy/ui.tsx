@@ -65,11 +65,12 @@ export function describe(e: OrqyEvent): { text: string; tone?: "ok" | "warn" | "
     case "task.assigned": return { text: `${id} 派給 ${ag(p.agent)}` };
     case "task.started": return { text: `${id} ${p.resumed ? "繼續執行" : `開始執行（第 ${p.attempt} 次）`}` };
     case "task.blocked": return { text: `${id} ${p.approval ? "等你核准" : "受阻"}：${p.reason}`, tone: "warn" };
-    case "task.completed": return { text: `${id} agent 回報完成，等待獨立驗收` };
+    case "task.completed": return p.update ? { text: `${id} 補上回報：${p.result ?? ""}` } : { text: `${id} agent 回報完成，等待獨立驗收` };
     case "task.failed": return { text: `${id} 失敗：${p.reason}`, tone: "bad" };
     case "task.cancelled": return { text: `${id} 已取消`, tone: "warn" };
     case "agent.started": return { text: `session ${e.session_id} 啟動` };
-    case "agent.stopped": return { text: `session ${e.session_id} 結束` };
+    case "agent.stopped": return { text: p.reason === "delegation_finished" ? `session ${e.session_id} 回報完成，閒置中` : `session ${e.session_id} 結束` };
+    case "agent.error": return { text: `session ${e.session_id} 錯誤：${p.message ?? p.summary ?? ""}${p.retrying ? "（重試中）" : ""}`, tone: "bad" };
     case "agent.output": return { text: `${id} › ${p.line}` };
     case "subagent.spawned": return { text: `${id} 建立子 agent：${p.name}` };
     case "subagent.completed": return { text: `${id} 子 agent 完成` };
@@ -79,8 +80,10 @@ export function describe(e: OrqyEvent): { text: string; tone?: "ok" | "warn" | "
     case "review.passed": return { text: `${id} 通過驗收：${p.summary}`, tone: "ok" };
     case "review.failed": return { text: `${id} 審查未通過：${p.reason}`, tone: "bad" };
     case "revision.requested": return { text: `${id} 退回修正：${p.instructions}`, tone: "warn" };
-    case "approval.requested": return { text: `等你決定：${p.question}`, tone: "warn" };
-    case "approval.resolved": return { text: `已決定 ${p.approval_id}`, tone: "ok" };
+    case "approval.requested": return p.kind === "tool_permission"
+      ? { text: `session ${e.session_id} 等工具核准：${p.question}`, tone: "warn" } : { text: `等你決定：${p.question}`, tone: "warn" };
+    case "approval.resolved": return p.kind === "tool_permission"
+      ? { text: `工具核准：${p.choice_label ?? p.decision ?? ""}`, tone: "ok" } : { text: `已決定 ${p.approval_id}`, tone: "ok" };
     case "project.delivered": return { text: "專案交付完成", tone: "ok" };
     case "milestone.recorded": return { text: `里程碑：${p.title}`, tone: p.check === "passed" ? "ok" : p.check === "failed" ? "bad" : undefined };
     case "system.connection": return p.connected ? { text: "與 Orchestrator 連線", tone: "ok" } : { text: `與 Orchestrator 斷線${p.error ? `：${p.error}` : ""}`, tone: "warn" };

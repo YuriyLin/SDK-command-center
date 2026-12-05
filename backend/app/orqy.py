@@ -32,10 +32,24 @@ PROVIDER = {"claude-code": "claude", "claude": "claude", "codex": "codex", "agy"
 # Role → Department。Department 與 Provider 無關，同一個 Provider 可以在不同任務擔任不同 Role
 DEPARTMENT = {"researcher": "研究部", "engineer": "工程部", "developer": "工程部", "reviewer": "品質部",
               "designer": "設計部", "architect": "架構部", "integrator": "整合部"}
+# 追蹤器記的是角色的顯示名稱（roles.yaml 的 name，例如「研究員」），用關鍵字對應部門
+DEPARTMENT_KEYWORDS = (("研究", "研究部"), ("審查", "品質部"), ("品質", "品質部"), ("測試", "品質部"),
+                       ("設計", "設計部"), ("架構", "架構部"), ("整合", "整合部"), ("工程", "工程部"),
+                       ("開發", "工程部"))
 
 
 def provider_of(agent: str) -> str:
     return PROVIDER.get(agent, agent)
+
+
+def department_of(role: str) -> str:
+    role = (role or "").strip()
+    if role.lower() in DEPARTMENT:
+        return DEPARTMENT[role.lower()]
+    for word, dept in DEPARTMENT_KEYWORDS:
+        if word in role:
+            return dept
+    return "工程部"
 
 
 SCHEMA = """
@@ -46,6 +60,16 @@ CREATE TABLE IF NOT EXISTS orqy_events (
 CREATE INDEX IF NOT EXISTS idx_orqy_project ON orqy_events(project_id, seq);
 CREATE TABLE IF NOT EXISTS orqy_state (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
+
+
+def _iso_ts(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 class OrqyLog:
@@ -116,6 +140,8 @@ class Translator:
             return self._ao_event(msg["event"], msg.get("ts") or time.time())
         if kind == "ao_status":
             return self._connection(msg, msg.get("ts") or time.time())
+        if kind == "ao_activities":
+            return self._activities(msg, msg.get("ts") or time.time())
         return []
 
     @staticmethod
@@ -160,15 +186,21 @@ class Translator:
         if t == "reopened":
             return [ev(base, "task.started", ts, pid, pid, resumed=True, scope="project", reason=e.get("summary", ""))]
         if t == "delegated":
-            did, role, agent = e["delegation_id"], e.get("role", ""), e.get("agent", "")
+            did, role, agent, sid = e["delegation_id"], e.get("role", ""), e.get("agent", ""), e.get("session_id")
             out = [ev(f"{base}:created", "task.created", ts, pid, did, kind="subtask", title=(e.get("summary") or "")[:80],
-                      department=DEPARTMENT.get(role, "工程部"), parent_id=None, deps=[], input=e.get("summary", ""),
+                      department=department_of(role), parent_id=None, deps=[], input=e.get("summary", ""),
                       agent=provider_of(agent), role=role),
-                   ev(f"{base}:assigned", "task.assigned", ts, pid, did, e.get("session_id"),
+                   ev(f"{base}:assigned", "task.assigned", ts, pid, did, sid,
                       agent=provider_of(agent), role=role, harness=agent, reason=f"{role or '委派'}")]
-            self.log.set_state(f"dlg:{did}", {"status": None, "n": 0})
+            self.log.set_state(f"dlg:{did}", {"status": None, "n": 0, "sid": sid, "result": None})
+            if sid:
+                # 委派和 AO session 的對應自己記一份：重播錄下來的事件時不用查追蹤器
+                self.log.set_state(f"dsess:{sid}", {"id": did, "task_id": pid})
+                ao_pid = (self.log.get_state(f"sess:{sid}") or {}).get("ao_project")
+                if ao_pid:
+                    out += self._map_project(ao_pid, pid)
             out += self._delegation_status({"id": did, "task_id": pid, "status": e.get("status", "running"),
-                                            "agent": agent, "role": role, "session_id": e.get("session_id")},
+                                            "agent": agent, "role": role, "session_id": sid},
                                            None, ts, f"{base}:st")
             return out
         if t == "delegation_updated":
@@ -181,26 +213,78 @@ class Translator:
         if "agent" not in item:  # 不是委派（是 decision 或 blocker 的狀態列）
             return []
         did, status, pid = item["id"], item.get("status"), item.get("task_id")
-        st = self.log.get_state(f"dlg:{did}") or {"status": None, "n": 0}
+        st = {"status": None, "n": 0, "sid": None, "result": None, **(self.log.get_state(f"dlg:{did}") or {})}
+        sid = item.get("session_id") or st["sid"]
+        result = item.get("result") or None
+        ev = self._ev
         if status == st["status"]:
+            # 狀態沒變，但結果摘要後來才補上（worker 先停下，總管之後才寫結果）：補一個帶結果的完成事件
+            if status in ("done", "failed") and result and result != st["result"]:
+                n = st["n"] + 1
+                self.log.set_state(f"dlg:{did}", {**st, "n": n, "sid": sid, "result": result})
+                type_ = "task.completed" if status == "done" else "task.failed"
+                extra = {"result": result, "verified": False} if status == "done" else {"reason": result}
+                return [ev(f"dlg:{did}:{n}", type_, ts, pid, did, sid, update=True, **extra)]
             return []
         prev, n = st["status"], st["n"] + 1
-        self.log.set_state(f"dlg:{did}", {"status": status, "n": n})
-        sid, eid = item.get("session_id"), f"dlg:{did}:{n}"
-        ev = self._ev
+        self.log.set_state(f"dlg:{did}", {**st, "status": status, "n": n, "sid": sid, "result": result or st["result"]})
+        eid = f"dlg:{did}:{n}"
         if status == "running":
             return [ev(eid, "task.started", ts, pid, did, sid, attempt=1, resumed=prev not in (None, "queued"))]
         if status in ("needs_input", "stuck"):
             return [ev(eid, "task.blocked", ts, pid, did, sid, reason=status, approval=False)]
-        if status == "done":
-            return [ev(eid, "task.completed", ts, pid, did, sid, result=item.get("result"), verified=False)]
-        if status == "failed":
-            return [ev(eid, "task.failed", ts, pid, did, sid, reason=item.get("result") or "failed")]
-        if status == "terminated" and prev not in ("done", "failed"):
-            return [ev(eid, "task.failed", ts, pid, did, sid, reason="session 被終止")]
+        if status in ("done", "failed") or (status == "terminated" and prev not in ("done", "failed")):
+            if status == "done":
+                out = [ev(eid, "task.completed", ts, pid, did, sid, result=result, verified=False)]
+            else:
+                out = [ev(eid, "task.failed", ts, pid, did, sid, reason=result or ("session 被終止" if status == "terminated" else "failed"))]
+            # worker 回報完就閒著（AO 不會結束 session）：畫面上當作下班，不然 3D 世界會一直顯示它在工作
+            if sid and not self.log.get_state(f"term:{sid}"):
+                self.log.set_state(f"term:{sid}", True)
+                out.append(ev(f"{eid}:stop", "agent.stopped", ts, pid, did, sid, reason="delegation_finished",
+                              session_alive=status != "terminated"))
+            return out
         return []  # idle、queued：不是需要畫面反應的事
 
     # ----- AO -----
+    def _link(self, sid: str) -> dict | None:
+        """這個 AO session 對應到哪一筆委派（追蹤器裡的，或轉換器自己記的）。"""
+        linked = [i for i in self.find_by_session(sid) if i.get("agent")]
+        if linked:
+            return {"id": linked[0]["id"], "task_id": linked[0]["task_id"]}
+        return self.log.get_state(f"dsess:{sid}")
+
+    def _map_project(self, ao_pid: str, tracker_pid: str) -> list[dict]:
+        """AO 專案第一次對應到追蹤專案：記下對應，並送出之前暫存的 agent 事件（改用追蹤專案 id）。"""
+        if self.log.get_state(f"aoproj:{ao_pid}") == tracker_pid:
+            return []
+        self.log.set_state(f"aoproj:{ao_pid}", tracker_pid)
+        pending = self.log.get_state(f"pending:{ao_pid}") or []
+        self.log.set_state(f"pending:{ao_pid}", [])
+        out = []
+        for e in pending:
+            link = self._link(e["session_id"]) if e.get("session_id") else None
+            out.append({**e, "project_id": tracker_pid, "task_id": e.get("task_id") or (link or {}).get("id")})
+        return out
+
+    def _route(self, ao_pid: str | None, sid: str, events: list[dict]) -> list[dict]:
+        """agent 事件一律用追蹤專案的 id。還不知道屬於哪個追蹤專案的先暫存；
+        一直沒有委派連到的 AO 專案（例如別的專案）就不會出現在 ORQY。"""
+        link = self._link(sid)
+        out: list[dict] = []
+        if link and ao_pid:
+            out += self._map_project(ao_pid, link["task_id"])
+        tracker_pid = link["task_id"] if link else (self.log.get_state(f"aoproj:{ao_pid}") if ao_pid else None)
+        if tracker_pid:
+            return out + [{**e, "project_id": tracker_pid, "task_id": e.get("task_id") or (link or {}).get("id")}
+                          for e in events]
+        if ao_pid:
+            pending = self.log.get_state(f"pending:{ao_pid}") or []
+            known = {p["event_id"] for p in pending}
+            pending += [e for e in events if e["event_id"] not in known]
+            self.log.set_state(f"pending:{ao_pid}", pending[-200:])
+        return out
+
     def _ao_event(self, e: dict, ts: float) -> list[dict]:
         t, seq, sid = e.get("type"), e.get("seq"), e.get("sessionId")
         payload = e.get("payload") or {}
@@ -208,16 +292,48 @@ class Translator:
         pid = e.get("projectId")
         if not sid or seq is None:
             return []
-        linked = [i for i in self.find_by_session(sid) if i.get("agent")]
-        task_id = linked[0]["id"] if linked else None
-        tracker_pid = linked[0]["task_id"] if linked else pid
         ev = self._ev
         if t == "session_created":
-            return [ev(f"ao:{seq}", "agent.started", ts, tracker_pid, task_id, sid, ao_project=pid)]
+            if self.log.get_state(f"sess:{sid}"):
+                return []
+            self.log.set_state(f"sess:{sid}", {"ao_project": pid})
+            return self._route(pid, sid, [ev(f"ao:{seq}", "agent.started", ts, None, None, sid, ao_project=pid)])
         if t == "session_updated" and payload.get("isTerminated") and not self.log.get_state(f"term:{sid}"):
             self.log.set_state(f"term:{sid}", True)
-            return [ev(f"ao:{seq}", "agent.stopped", ts, tracker_pid, task_id, sid, ao_project=pid)]
+            return self._route(pid, sid, [ev(f"ao:{seq}", "agent.stopped", ts, None, None, sid, ao_project=pid,
+                                             reason="terminated", session_alive=False)])
         return []
+
+    def _activities(self, msg: dict, ts: float) -> list[dict]:
+        """AO 對話裡的 activities（Relay 在 session 等待輸入、停下時讀回來）：
+        provider.failure → agent.error；權限核准 → approval.requested / approval.resolved（kind=tool_permission）。"""
+        sid, ao_pid = msg["session_id"], msg.get("project_id")
+        events = []
+        for a in msg.get("activities") or []:
+            aid, detail = a.get("id"), a.get("detail") or {}
+            if not aid:
+                continue
+            at = _iso_ts(a.get("createdAt")) or ts
+            if detail.get("event") == "provider.failure":
+                events.append(self._ev(f"act:{aid}", "agent.error", at, None, None, sid,
+                                       category=detail.get("category"), severity=detail.get("severity"),
+                                       message=detail.get("text") or a.get("summary", ""), summary=a.get("summary", ""),
+                                       retrying=a.get("status") == "failed" and "Retrying" in (a.get("summary") or "")))
+            elif a.get("activityKind") == "approval":
+                req = a.get("requestId") or aid
+                options = [d.get("label", d.get("id", "")) for d in detail.get("decisions") or []]
+                events.append(self._ev(f"act:{aid}:requested", "approval.requested", at, None, None, sid,
+                                       approval_id=req, kind="tool_permission", question=a.get("summary", ""),
+                                       detail=" / ".join(x for x in (detail.get("subjectKind"), detail.get("toolKind")) if x),
+                                       options=options, recommended=None, actor="agent"))
+                if a.get("status") == "resolved":
+                    ids = [d.get("id") for d in detail.get("decisions") or []]
+                    choice = detail.get("decision")
+                    events.append(self._ev(f"act:{aid}:resolved", "approval.resolved", at, None, None, sid,
+                                           approval_id=req, kind="tool_permission", decision=choice,
+                                           choice=ids.index(choice) if choice in ids else None,
+                                           choice_label=options[ids.index(choice)] if choice in ids else (choice or "")))
+        return self._route(ao_pid, sid, events) if events else []
 
     def _connection(self, msg: dict, ts: float) -> list[dict]:
         connected = bool(msg.get("connected"))

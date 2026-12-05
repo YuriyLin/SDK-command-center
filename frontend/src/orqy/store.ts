@@ -161,7 +161,20 @@ export class Store {
           log(t, `${p.approval ? "等待核准" : "受阻"}：${p.reason}`);
         }
         break;
+      case "agent.error": {
+        const msg = p.message || p.summary || "agent 發生錯誤";
+        if (t) { t.error = msg; log(t, `錯誤：${msg}`); }
+        const who = t?.agent ? AGENTS[t.agent]?.name ?? t.agent : e.session_id ?? "agent";
+        this.milestone({ title: "Agent 錯誤", summary: `${who}：${msg}`, who: e.session_id ?? "agent", check: "failed", taskId: t?.id,
+          limits: p.retrying ? ["系統自動重試中"] : undefined }, now);
+        break;
+      }
       case "approval.requested": {
+        if (p.kind === "tool_permission") {
+          // agent 執行工具前要的權限（在 Agent Orchestrator 裡核准），不是要你拍板的決定事項
+          if (t) { t.status = "awaiting_approval"; t.blockedReason = `等工具核准：${p.question}`; log(t, `等工具核准：${p.question}`); }
+          break;
+        }
         const a: Approval = {
           id: p.approval_id, taskId: e.task_id && e.task_id !== e.project_id ? e.task_id : undefined, question: p.question,
           detail: p.detail ?? "", options: p.options ?? [], recommended: p.recommended ?? 0, requestedAt: now,
@@ -173,6 +186,13 @@ export class Store {
         break;
       }
       case "approval.resolved": {
+        if (p.kind === "tool_permission") {
+          if (t) {
+            if (t.status === "awaiting_approval") { t.status = "running"; t.blockedReason = undefined; }
+            log(t, `工具核准：${p.choice_label ?? p.decision ?? ""}`);
+          }
+          break;
+        }
         const a = this.s.approvals.find((x) => x.id === p.approval_id);
         const choice = p.choice ?? (a ? a.options.indexOf(p.choice_label) : -1);
         if (a) { a.resolved = choice >= 0 ? choice : 0; a.resolvedAt = now; }
@@ -183,7 +203,10 @@ export class Store {
         break;
       }
       case "task.completed":
-        if (t) {
+        if (t && p.update) {
+          // 同一次完成，結果摘要後來才補上
+          if (p.result) log(t, `回報：${p.result}`);
+        } else if (t) {
           t.status = "reviewing"; t.finishedAt = now; t.tokens = p.tokens ?? t.tokens; t.cost = p.cost ?? t.cost;
           log(t, "agent 回報完成（尚未驗收）");
           if (p.result) log(t, `回報：${p.result}`);

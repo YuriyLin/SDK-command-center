@@ -133,6 +133,29 @@ describe("lifecycle fixture 的具體內容", () => {
   });
 });
 
+describe("real-run fixture（真實 CLI 執行）的具體內容", () => {
+  const events = rel(load("real-run.ndjson"));
+
+  it("部門依角色分開，三個子任務都有回報結果", () => {
+    const s = applyAll(fresh(), events).s;
+    const subs = s.tasks.filter((t) => t.kind === "subtask");
+    expect(Object.fromEntries(subs.map((t) => [t.role, t.department]))).toEqual({ 工程師: "工程部", 研究員: "研究部", 審查員: "品質部" });
+    for (const t of subs) {
+      expect(t.status).toBe("reviewing"); // agent 回報完成，不等於驗收
+      expect(t.logs.some((l) => l.text.startsWith("回報："))).toBe(true);
+    }
+  });
+
+  it("provider 401 變成紅色的 Agent 錯誤里程碑；工具核准不會變成要你決定的事項", () => {
+    const s = applyAll(fresh(), events).s;
+    const err = s.project!.milestones.find((m) => m.title === "Agent 錯誤")!;
+    expect(err.check).toBe("failed");
+    expect(err.summary).toContain("401");
+    expect(s.approvals).toEqual([]);
+    expect(s.project!.state).toBe("delivered");
+  });
+});
+
 describe("突發、並行、重試", () => {
   const ev = (n: number, type: OrqyEvent["type"], task: string | undefined, payload: Record<string, any> = {}): OrqyEvent => ({
     event_id: `x${n}`, version: 1, type, timestamp: n * 10, project_id: "pp", task_id: task, session_id: task && `s-${task}`, payload,
