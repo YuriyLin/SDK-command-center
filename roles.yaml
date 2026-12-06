@@ -33,4 +33,3 @@ roles:
     harness: agy
     duties: 設計與實作前端介面、視覺與互動細節。
     max_parallel: 1
-    enabled: false   # Antigravity 額度恢復後再開

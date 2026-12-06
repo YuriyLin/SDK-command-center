@@ -82,7 +82,8 @@ def test_chat_start_writes_rules_and_reuses_orchestrator(env):
     cfg = fake.projects["proj1"]["config"]
     assert "工程師" in cfg["orchestratorRules"] and "track_milestone" in cfg["orchestratorRules"]
     assert cfg["agentRules"] == "keep"  # 其他設定保留
-    assert "介面設計師" in cfg["orchestratorRules"] and "目前停用" in cfg["orchestratorRules"]
+    assert "介面設計師" in cfg["orchestratorRules"]  # Antigravity 設計師已啟用
+    assert "目前停用" not in cfg["orchestratorRules"]
     again = c.post("/api/chat/start", json={"project_id": "proj1"}).json()
     assert again["created"] is False and again["session"]["id"] == first["session"]["id"]
     sid = first["session"]["id"]
@@ -167,7 +168,7 @@ def test_delegation_synced_from_ao_events_and_reports(env):
     assert "delegated" in t["views"] and t["delegations"][0]["session_id"] == w["id"]
     # worker 回報完成並變成 idle → 委派自動標成 done 並帶結果
     fake.reports.append({"id": "r1", "projectId": "proj1", "sessionId": w["id"], "state": "done",
-                         "message": "已修好，測試 12/12 通過", "createdAt": "2026-12-05T10:00:00Z"})
+                         "note": "已修好，測試 12/12 通過", "createdAt": "2026-12-05T10:00:00Z"})
     fake.emit("session_updated", "proj1", w["id"], {"id": w["id"], "activity": "idle", "isTerminated": False})
     t = wait_for(lambda: (lambda t: t if t["delegations"][0]["status"] == "done" else None)(
         c.get(f"/api/tracker/tasks/{tid}").json()))
@@ -177,9 +178,16 @@ def test_delegation_synced_from_ao_events_and_reports(env):
 
 
 def test_disabled_role_rejected(env):
-    c, _, _ = env
+    c, fake, _ = env
+    team = c.get("/api/roles").json()
+    for r in team["roles"]:
+        if r["id"] == "designer":
+            r["enabled"] = False
+    assert c.put("/api/roles", json={"orchestrator": team["orchestrator"], "roles": team["roles"]}).status_code == 200
     r = c.post("/api/ao/workers", json={"project_id": "proj1", "prompt": "畫圖", "role": "designer"})
     assert r.status_code == 400 and "停用" in r.json()["detail"]
+    c.post("/api/chat/start", json={"project_id": "proj1"})
+    assert "目前停用（不要派工給它們）：介面設計師" in fake.projects["proj1"]["config"]["orchestratorRules"]
 
 
 def test_live_websocket_gets_tracker_and_ao_events(env):

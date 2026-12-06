@@ -244,7 +244,7 @@ def test_events_api_and_resync(env):
     first_last = got["last_seq"]
     assert [e["seq"] for e in got["events"]] == sorted(e["seq"] for e in got["events"])
     # 補齊：after=已看過的最後 seq，只拿到之後的
-    fake.reports.append({"id": "r1", "projectId": "proj1", "sessionId": w["id"], "state": "done", "message": "好了",
+    fake.reports.append({"id": "r1", "projectId": "proj1", "sessionId": w["id"], "state": "done", "note": "好了",
                          "createdAt": "2026-12-05T10:00:00Z"})
     fake.emit("session_updated", "proj1", w["id"], {"id": w["id"], "activity": "idle", "isTerminated": False})
     more = wait_for(lambda: (lambda r: r if "task.completed" in types(r["events"]) else None)(

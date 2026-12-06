@@ -178,7 +178,7 @@ class Relay:
                 if reports:
                     latest = max(reports, key=lambda r: r.get("createdAt", ""))
                     status = REPORT_TO_STATUS.get(latest.get("state", ""), status)
-                    result = latest.get("message")
+                    result = latest.get("note") or latest.get("message")  # AO 回報的摘要欄位叫 note
             except AOError as exc:
                 log.debug("讀取回報失敗：%s", exc)
         for item in items:
