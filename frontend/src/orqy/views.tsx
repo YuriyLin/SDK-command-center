@@ -5,6 +5,7 @@ import { AGENTS, PHASES, STATUS_LABEL, fmtClock } from "./model";
 import type { Selection } from "./Park";
 import { LogoMark } from "./Park";
 import type { State } from "./store";
+import type { RemoteProject } from "./live";
 import { Agent, I, Src, StatusChip, StatusDot, tone, useSource } from "./ui";
 
 type Pick = (x: Selection) => void;
@@ -12,7 +13,8 @@ type Pick = (x: Selection) => void;
 /** 已知的完成量（不是推測的百分比）：子 agent 完成數，或子任務驗收數 */
 export function knownProgress(s: State, t: Task): { done: number; total: number; label: string } | null {
   if (t.kind === "feature") {
-    const kids = s.tasks.filter((x) => x.parentId === t.id);
+    // 審查員自己的委派是驗收手段，不是交付物，不算進分母
+    const kids = s.tasks.filter((x) => x.parentId === t.id && !x.reviewOf?.length);
     return { done: kids.filter((k) => k.accepted).length, total: kids.length, label: "子任務已驗收" };
   }
   if (t.accepted) return { done: 1, total: 1, label: "已驗收" };
@@ -142,11 +144,21 @@ function orderStep(p: Project) {
   return 0;
 }
 
-export function TrackingView({ s, mock, onSelect, onClear }: { s: State; mock: Actions; onSelect: Pick; onClear: () => void }) {
+export interface RemoteTracking {
+  projects: RemoteProject[] | null;
+  error: string | null;
+  load: (projectId: string) => Promise<State>;
+  replay: (projectId: string, title: string) => void;
+}
+
+export function TrackingView({ s, mock, onSelect, onClear, remote, replaying }: {
+  s: State; mock: Actions; onSelect: Pick; onClear: () => void; remote?: RemoteTracking; replaying?: boolean;
+}) {
+  if (remote) return <RemoteTrackingView s={s} mock={mock} onSelect={onSelect} remote={remote} />;
   const live = s.project;
   const [tab, setTab] = useState<TrackTab>(() =>
-    live && live.state !== "delivered" && live.state !== "interrupted" ? (live.state === "awaiting" ? "awaiting" : "running") : s.archive.length ? "done" : "running");
-  const projects: Project[] = [...(live ? [live] : []), ...s.archive.filter((p) => p.id !== live?.id)];
+    live && live.state !== "delivered" && live.state !== "interrupted" ? (live.state === "awaiting" ? "awaiting" : "running") : live || s.archive.length ? "done" : "running");
+  const projects: Project[] = [...(live ? [live] : []), ...(replaying ? [] : s.archive.filter((p) => p.id !== live?.id))];
   const pending = s.approvals.filter((a) => a.resolved === undefined);
   const monitoring = s.tasks.filter((t) => t.kind === "subtask" && (t.status === "blocked" || t.status === "reviewing"));
   const delegated = s.tasks.filter((t) => t.kind === "subtask" && ["dispatching", "running", "revision", "awaiting_approval", "blocked"].includes(t.status));
@@ -178,7 +190,8 @@ export function TrackingView({ s, mock, onSelect, onClear }: { s: State; mock: A
           {tab === "delegated" && delegated.map((t) => <TaskItem key={t.id} t={t} note={`${t.department}・${t.subagents.length ? `${t.subagents.filter((x) => x.done).length}/${t.subagents.length} 子 agent 完成` : "單一 session"}`} onSelect={onSelect} />)}
           {counts[tab] === 0 && <li className="oq-quiet oq-track-empty">{EMPTY[tab]}</li>}
         </ul>
-        <p className="oq-persist">追蹤紀錄存在這個瀏覽器，重新整理後還在。{finished.length > 0 && <> <button className="oq-link" onClick={onClear}>清除已完成的紀錄</button></>}</p>
+        {replaying ? <p className="oq-persist">重播中：只顯示這份事件重建出來的專案，不會寫進追蹤紀錄。</p>
+          : <p className="oq-persist">示範的追蹤紀錄存在這個瀏覽器，重新整理後還在。真實專案的紀錄在後端（切到「真實」）。{finished.length > 0 && <> <button className="oq-link" onClick={onClear}>清除已完成的紀錄</button></>}</p>}
       </aside>
       {open ? <OrderDetail p={open} s={s} live={open.id === live?.id} mock={mock} onSelect={onSelect} /> : (
         <div className="oq-empty-view"><p>還沒有任何追蹤中的專案。</p><p className="oq-quiet">交給總部一個需求後，它會像網購訂單一樣出現在這裡：接單、規劃、製作、組裝、品檢、送達，每一站都有紀錄。</p></div>
@@ -226,7 +239,7 @@ function OrderDetail({ p, s, live, mock, onSelect }: { p: Project; s: State; liv
           <span className="oq-cli">{p.id}</span>
           <h2>{p.title}</h2>
           <p className="oq-quiet">
-            {stopped ? "已中止：專案沒有跑完，下面保留中止前的紀錄。" : p.state === "delivered" ? `已送達，耗時 ${fmtClock((p.deliveredAt ?? 0) - p.createdAt)}（模擬時間）` : p.state === "awaiting" ? "暫停在檢查哨，等你決定後繼續。" : `目前在「${PHASES[p.phase - 1]}」階段。`}
+            {stopped ? "已中止：專案沒有跑完，下面保留中止前的紀錄。" : p.state === "delivered" ? `已送達，耗時 ${fmtClock((p.deliveredAt ?? 0) - p.createdAt)}${p.source === "real" ? "" : "（模擬時間）"}` : p.state === "awaiting" ? "暫停在檢查哨，等你決定後繼續。" : p.source === "real" ? (p.stage ? `目前在「${p.stage}」階段。` : "總管還沒回報階段。") : `目前在「${PHASES[p.phase - 1]}」階段。`}
             {!live && " 這是之前的紀錄。"}
           </p>
         </div>
@@ -408,6 +421,75 @@ export function ConversationView({ s, mock, onSelect }: { s: State; mock: Action
         })}
         <div ref={end} />
       </div>
+    </div>
+  );
+}
+
+// ---------- 真實模式的追蹤：清單來自後端事件紀錄（SQLite），換瀏覽器也還在 ----------
+const REMOTE_STATE: Record<RemoteProject["state"], [string, string]> = { running: ["進行中", "running"], delivered: ["已送達", "completed"], failed: ["失敗", "failed"] };
+
+function RemoteTrackingView({ s, mock, onSelect, remote }: { s: State; mock: Actions; onSelect: Pick; remote: RemoteTracking }) {
+  const list = remote.projects ?? [];
+  const [tab, setTab] = useState<"active" | "done" | "awaiting">("active");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<{ id: string; st: State } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const liveId = s.project?.id;
+  const active = list.filter((p) => p.state === "running");
+  const done = list.filter((p) => p.state !== "running");
+  const pending = s.approvals.filter((a) => a.resolved === undefined);
+  const openP = list.find((p) => p.project_id === openId) ?? list.find((p) => p.project_id === liveId) ?? list[0];
+  const isLive = !!openP && openP.project_id === liveId;
+  useEffect(() => {
+    if (!openP || isLive || loaded?.id === openP.project_id) return;
+    let stop = false;
+    setErr(null);
+    remote.load(openP.project_id).then((st) => { if (!stop) setLoaded({ id: openP.project_id, st }); }).catch((e) => { if (!stop) setErr(String(e?.message ?? e)); });
+    return () => { stop = true; };
+  }, [openP?.project_id, isLive]);
+  const detailState = isLive ? s : loaded?.id === openP?.project_id ? loaded.st : null;
+  const items = tab === "active" ? active : done;
+  return (
+    <div className="oq-track">
+      <aside className="oq-track-list">
+        <div className="oq-track-tabs" role="tablist" aria-label="追蹤分類">
+          <button role="tab" aria-selected={tab === "active"} onClick={() => setTab("active")}>進行中<span className="oq-count">{active.length}</span></button>
+          <button role="tab" aria-selected={tab === "awaiting"} onClick={() => setTab("awaiting")}>等你決定<span className="oq-count">{pending.length}</span></button>
+          <button role="tab" aria-selected={tab === "done"} onClick={() => setTab("done")}>已結束<span className="oq-count">{done.length}</span></button>
+        </div>
+        <ul className="oq-track-items">
+          {tab !== "awaiting" && items.map((p) => (
+            <li key={p.project_id}><button className={`oq-track-item ${openP?.project_id === p.project_id ? "on" : ""}`} onClick={() => setOpenId(p.project_id)}>
+              <span className="oq-ti-top"><span className="oq-cli">{p.project_id}</span><span className={`oq-chip ${REMOTE_STATE[p.state][1]}`}>{REMOTE_STATE[p.state][0]}</span></span>
+              <strong>{p.title}</strong>
+              <span className="oq-quiet">{p.accepted}/{p.subtasks} 子任務已驗收・{p.events} 個事件{p.project_id === liveId ? "・畫面上的專案" : ""}</span>
+            </button></li>
+          ))}
+          {tab === "awaiting" && pending.map((a) => (
+            <li key={a.id}><button className="oq-track-item" onClick={() => onSelect({ kind: "approval", id: a.id })}>
+              <span className="oq-ti-top"><span className="oq-chip blocked"><I.wait />等你決定</span><span className="oq-time">{fmtClock(a.requestedAt)}</span></span>
+              <strong>{a.question}</strong>
+            </button></li>
+          ))}
+          {tab !== "awaiting" && !items.length && <li className="oq-quiet oq-track-empty">{remote.projects === null ? "讀取中…" : tab === "active" ? "沒有進行中的真實專案。" : "還沒有結束的真實專案。"}</li>}
+          {tab === "awaiting" && !pending.length && <li className="oq-quiet oq-track-empty">目前沒有事情要你決定。</li>}
+        </ul>
+        <p className="oq-persist">{remote.error ? <span className="oq-bad">讀不到後端的專案清單：{remote.error}</span> : "真實專案的追蹤紀錄存在後端的事件紀錄（SQLite），換瀏覽器、清掉快取都還在。"}</p>
+      </aside>
+      {openP ? (
+        detailState?.project ? (
+          <div className="oq-remote-detail">
+            <div className="oq-remote-bar">
+              {!isLive && <span className="oq-quiet">這是從後端事件重建的紀錄。</span>}
+              <span className="oq-grow" />
+              <button className="oq-btn sm secondary" onClick={() => remote.replay(openP.project_id, openP.title)}><I.history />重播這個專案</button>
+            </div>
+            <OrderDetail p={detailState.project} s={detailState} live mock={mock} onSelect={isLive ? onSelect : () => { /* 舊專案的任務不在畫面上 */ }} />
+          </div>
+        ) : <div className="oq-empty-view"><p>{err ? `讀不到這個專案的事件：${err}` : "正在從後端讀取事件…"}</p></div>
+      ) : (
+        <div className="oq-empty-view"><p>後端還沒有任何真實專案。</p><p className="oq-quiet">在「對話」頁跟總管說明需求，總管用 track_task_create 建立任務後，就會出現在這裡。</p></div>
+      )}
     </div>
   );
 }

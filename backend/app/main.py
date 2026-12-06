@@ -9,14 +9,17 @@ import asyncio
 import hmac
 import json
 from contextlib import asynccontextmanager
+import time
+import uuid
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .ao_client import AOClient
+from .ao_client import AOClient, AOError
 from .bridge import LiveHub, Relay, build_router
 from .bus import EventBus
 from .config import REPO_ROOT, Settings, load_settings
@@ -29,6 +32,14 @@ from .tracker import Tracker
 
 class FollowUp(BaseModel):
     prompt: str = Field(min_length=1)
+
+
+class Intervention(BaseModel):
+    """使用者從 ORQY 介入一個子任務。介入只送出指令並記錄，任務狀態等後續真實事件再變。"""
+    action: Literal["retry", "stop", "instruct"]
+    project_id: str = Field(min_length=1)
+    task_id: str = Field(min_length=1, description="子任務（委派）id")
+    note: str = ""
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -185,6 +196,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # NDJSON：一行一個事件，可存成檔案當重播與測試資料
         lines = [json.dumps(e, ensure_ascii=False) for e in orqy.log.since(0, 10_000_000, project_id)]
         return Response("\n".join(lines) + ("\n" if lines else ""), media_type="application/x-ndjson")
+
+    @app.get("/api/orqy/projects", dependencies=[Depends(auth)])
+    def orqy_projects():
+        return {"projects": orqy.log.projects()}
+
+    @app.post("/api/orqy/intervene", dependencies=[Depends(auth)])
+    async def orqy_intervene(body: Intervention):
+        """重試：請總管重新派工。停止：結束 worker session，並告訴總管。補充指示：傳訊息給 worker。
+        每次介入（不論成功失敗）都記成 intervention.recorded 事件，出現在時間軸與重播裡。"""
+        dlg = orqy.delegation(body.task_id)
+        worker = dlg.get("sid")
+        orch = None
+        try:
+            orch = tracker.get_task(body.project_id, False).get("orchestrator_session_id")
+        except Exception:  # noqa: BLE001 — 追蹤器沒有這個專案（例如重播的錄製資料）
+            orch = None
+        note = body.note.strip()
+        steps: list[dict] = []
+
+        async def step(what: str, target: str | None, coro_fn) -> None:
+            if not target:
+                steps.append({"step": what, "ok": False, "error": "沒有可送達的 session"})
+                return
+            try:
+                await coro_fn(target)
+                steps.append({"step": what, "ok": True, "session_id": target})
+            except AOError as exc:
+                steps.append({"step": what, "ok": False, "session_id": target, "error": str(exc)})
+
+        label = {"retry": "重試", "stop": "停止", "instruct": "補充指示"}[body.action]
+        head = f"[介入] 使用者要求{label}委派 {body.task_id}"
+        if body.action == "stop":
+            await step("結束 worker session", worker, ao.kill)
+            await step("通知總管", orch, lambda sid: ao.send_chat(
+                sid, f"{head}。worker session {worker or '（未知）'} 已由使用者結束，不要再等它的結果。"
+                + (f"\n原因：{note}" if note else "") + "\n請用 track_delegation_update 把它標成 failed 或重新規劃。"))
+        elif body.action == "retry":
+            await step("請總管重新派工", orch, lambda sid: ao.send_chat(
+                sid, f"{head}。請重新派工（新的 worker），用 track_delegation 記錄，depends_on 沿用原本的。"
+                + (f"\n使用者補充：{note}" if note else "")))
+        else:
+            if not note:
+                raise HTTPException(400, "補充指示需要內容")
+            await step("傳給 worker", worker, lambda sid: ao.send_chat(sid, f"[使用者補充指示] {note}"))
+        ok = bool(steps) and all(x["ok"] for x in steps)
+        event = {"event_id": f"int:{uuid.uuid4().hex[:12]}", "version": 1, "type": "intervention.recorded",
+                 "timestamp": int(time.time() * 1000), "project_id": body.project_id, "task_id": body.task_id,
+                 "session_id": worker, "payload": {"action": body.action, "note": note, "ok": ok, "steps": steps,
+                                                   "actor": "你"}}
+        rec = orqy.record(event)
+        return {"ok": ok, "steps": steps, "event": rec}
 
     @app.websocket("/ws/orqy")
     async def ws_orqy(websocket: WebSocket, token: str | None = Query(default=None), after: int = 0):

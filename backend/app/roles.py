@@ -85,9 +85,14 @@ TRACKING_RULES = """\
    沒驗證就用 unverified。整個任務完成用 track_task_complete，也要附證據。
 4. 派工給 worker 之後，立刻用 track_delegation 記下（附上 worker 的 session id 與角色）。
    worker 回報後用 track_delegation_update 寫入結果。
+   子任務之間有先後關係時，派後面那個的時候用 depends_on 填前面委派的 id（沒有依賴就不填，不要亂填）。
 5. 需要使用者拍板時用 track_decision_request（2–4 個選項並給建議），然後停下來等；
    使用者的決定會以「[決定]」開頭的訊息傳回給你。卡住時用 track_blocker，解除時 track_blocker_clear。
 6. 每次給使用者的回覆都要對得上任務頁的狀態。
+7. 里程碑屬於某些子任務時，用 delegation_ids 填那些委派的 id。審查員審完，用一個里程碑記結論：
+   delegation_ids = 被審查的委派、reviewer_delegation_id = 審查員自己的委派（要先把審查員的委派標成 done），
+   check = passed（附 evidence）或 failed。只有這樣，子任務在使用者的畫面上才算「通過獨立驗收」。
+8. 使用者可能從介面介入：以「[介入]」開頭的訊息代表使用者要求重試或已停止某個委派，照做並記錄。
 """
 
 

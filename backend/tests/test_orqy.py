@@ -301,9 +301,10 @@ def test_orqy_endpoints_require_token(env):
 
 def test_committed_fixture_is_up_to_date():
     """前端用同一份檔案測試 Store。轉換器改了但沒重新產生的話，這裡會失敗。"""
-    from make_orqy_fixture import OUT, REAL_OUT, build, build_real
+    from make_orqy_fixture import OUT, REAL_OUT, STAGE_C_OUT, build, build_real, build_stage_c
     assert OUT.read_text(encoding="utf-8") == build(), "請執行 python backend/tests/make_orqy_fixture.py 後一併提交"
     assert REAL_OUT.read_text(encoding="utf-8") == build_real(), "請執行 python backend/tests/make_orqy_fixture.py 後一併提交"
+    assert STAGE_C_OUT.read_text(encoding="utf-8") == build_stage_c(), "請執行 python backend/tests/make_orqy_fixture.py 後一併提交"
 
 
 def test_real_run_replay():

@@ -18,6 +18,8 @@ OUT = FIXTURES / "lifecycle.ndjson"
 # 真實執行（claude 總管 + codex、hermes、claude 審查員）錄下的轉換器輸入，見 record_real_run.py
 REAL_RAW = Path(__file__).resolve().parent / "fixtures" / "real_run_raw.ndjson"
 REAL_OUT = FIXTURES / "real-run.ndjson"
+# 階段 C 的合成資料：真的 Tracker（含依賴、審查綁定的規則）＋ 真的轉換器，輸入是手寫的。不是真實執行
+STAGE_C_OUT = FIXTURES / "stage-c-synthetic.ndjson"
 
 
 def build() -> str:
@@ -85,7 +87,58 @@ def build_real() -> str:
         return out
 
 
+def build_stage_c() -> str:
+    """總管照新規則記錄：depends_on、delegation_ids、reviewer_delegation_id，加上一次使用者介入。"""
+    import json
+    from app.tracker import DelegationIn, DelegationUpdate, MilestoneIn, TaskIn, Tracker
+
+    clock = {"t": 2_000_000.0}
+    ids = {"n": 0}
+
+    def now():
+        clock["t"] += 2.0
+        return clock["t"]
+
+    def next_id(prefix: str) -> str:
+        ids["n"] += 1
+        return f"{prefix}_c{ids['n']:02d}"
+
+    with tempfile.TemporaryDirectory() as d, mock.patch("app.orqy.time.time", now), \
+            mock.patch("app.tracker.time.time", now), mock.patch("app.tracker._id", next_id):
+        holder: dict = {}
+        tr = Tracker(Path(d) / "t.db", on_change=lambda m: holder["o"].ingest(m))
+        o = Orqy(Path(d) / "o.db", tr.find_by_session)
+        holder["o"] = o
+        aoseq = iter(range(1, 1000))
+        ao = lambda type_, sid, **p: o.ingest({"kind": "ao_event", "ts": now(), "event": {
+            "seq": next(aoseq), "type": type_, "sessionId": sid, "projectId": "sandbox", "payload": {"id": sid, **p}}})
+        t = tr.create_task(TaskIn(title="合成：登入 API、API 文件與審查", goal="登入 API 可用、有文件、經過獨立審查",
+                                  done_criteria=["pytest 全過", "docs/api.md", "審查員 APPROVE"], orchestrator_session_id="sandbox-orch"))
+        tid = t["id"]
+        ao("session_created", "sandbox-1")
+        d1 = tr.add_delegation(tid, DelegationIn(agent="codex", role="工程師", brief="實作 /login API 並寫 pytest", session_id="sandbox-1"))
+        ao("session_created", "sandbox-2")
+        d2 = tr.add_delegation(tid, DelegationIn(agent="hermes", role="研究員", brief="依 API 寫 docs/api.md", session_id="sandbox-2",
+                                                 depends_on=[d1["id"]]))
+        tr.update_delegation(d1["id"], DelegationUpdate(status="done", result="pytest 8 passed"))
+        ao("session_created", "sandbox-3")
+        d3 = tr.add_delegation(tid, DelegationIn(agent="claude-code", role="審查員", brief="審查 /login 的變更", session_id="sandbox-3",
+                                                 depends_on=[d1["id"]]))
+        tr.update_delegation(d3["id"], DelegationUpdate(status="done", result="APPROVE：輸入驗證完整"))
+        tr.add_milestone(tid, MilestoneIn(title="審查通過：登入 API", summary="APPROVE，輸入驗證與錯誤碼完整", check="passed",
+                                          evidence=["pytest 8 passed", "審查紀錄 review-login.md"], delegation_ids=[d1["id"]],
+                                          reviewer_delegation_id=d3["id"]))
+        tr.update_delegation(d2["id"], DelegationUpdate(status="done", result="docs/api.md 完成"))
+        tr.add_milestone(tid, MilestoneIn(title="審查未過：API 文件", summary="缺少錯誤碼表", check="failed",
+                                          delegation_ids=[d2["id"]], reviewer_delegation_id=d3["id"]))
+        o.record({"event_id": "int:c1", "version": 1, "type": "intervention.recorded", "timestamp": int(now() * 1000),
+                  "project_id": tid, "task_id": d2["id"], "session_id": "sandbox-2",
+                  "payload": {"action": "retry", "note": "補上錯誤碼表", "ok": True,
+                              "steps": [{"step": "請總管重新派工", "ok": True, "session_id": "sandbox-orch"}], "actor": "你"}})
+        return "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in o.log.since(0, 10_000))
+
+
 if __name__ == "__main__":
-    for path, fn in ((OUT, build), (REAL_OUT, build_real)):
+    for path, fn in ((OUT, build), (REAL_OUT, build_real), (STAGE_C_OUT, build_stage_c)):
         path.write_text(fn(), encoding="utf-8", newline="\n")
         print(f"寫入 {path}（{len(path.read_text(encoding='utf-8').splitlines())} 筆事件）")

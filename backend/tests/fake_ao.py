@@ -17,6 +17,7 @@ class FakeAO:
         self.sessions: dict[str, dict] = {}
         self.messages: dict[str, list[dict]] = {}
         self.sent: list[tuple[str, str]] = []
+        self.killed: list[str] = []
         self.reports: list[dict] = []
         self.events: list[dict] = []
         self.seq = 0
@@ -105,6 +106,15 @@ class FakeAO:
         async def send(sid: str, request: Request):
             b = await request.json()
             ao.sent.append((sid, b["message"]))
+            return {"ok": True}
+
+        @app.post("/api/v1/sessions/{sid}/kill")
+        def kill(sid: str):
+            if sid not in ao.sessions:
+                raise HTTPException(404, "no session")
+            ao.killed.append(sid)
+            ao.sessions[sid]["isTerminated"] = True
+            ao.emit("session_updated", ao.sessions[sid]["projectId"], sid, {"id": sid, "activity": "exited", "isTerminated": True})
             return {"ok": True}
 
         @app.get("/api/v1/reports")

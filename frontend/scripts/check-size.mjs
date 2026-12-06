@@ -13,8 +13,9 @@ const three = files.filter((f) => f.startsWith("Scene3D"));
 const main = files.filter((f) => f.startsWith("index") && f.endsWith(".js"));
 const threeGz = three.reduce((n, f) => n + gz(f), 0);
 const mainGz = main.reduce((n, f) => n + gz(f), 0);
-// step4-ao-bridge（加入 3D 前）的主程式是 126.8 KB；容許 15 KB 給 2D/3D 共用的世界投影與版面
-const MAIN_BUDGET = 142 * 1024, THREE_BUDGET = 1.5 * 1024 * 1024;
+// step4-ao-bridge（加入 3D 前）的主程式是 126.8 KB；階段 B 容許 15 KB 給 2D/3D 共用的世界投影與版面（142 KB）。
+// 階段 C 加了工作流、Agent Inspection、介入與重播（約 13 KB），預算加 18 KB；重播用的事件檔另外拆成延遲載入
+const MAIN_BUDGET = 160 * 1024, THREE_BUDGET = 1.5 * 1024 * 1024;
 
 for (const f of files) console.log(`${f.padEnd(34)} ${kb(statSync(join(dir, f)).size).padStart(10)}  gzip ${kb(gz(f)).padStart(9)}`);
 console.log(`\n3D（延遲載入）：${kb(threeGz)} / 上限 ${kb(THREE_BUDGET)}`);

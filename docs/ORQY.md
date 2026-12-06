@@ -158,3 +158,38 @@ Store（事件 reduce）──▶ world/project.ts 世界投影（畫面上該�
 - Blender：倒角與細節更好做，適合之後量產精緻素材（階段 D 再決定），但每次改參數都要重新匯出。
 
 執行：`blender -b -P tools/blender/orqy_kit.py -- --out tools/blender/out/orqy_kit.glb`，或安裝 `pip install bpy` 後 `python tools/blender/orqy_kit.py`。
+
+## 10. 階段 C：工作流管理
+
+目標、驗收條件、不做項目與停止條件見 `docs/GOAL-stage-c.md`。
+
+### 新畫面
+
+| 功能 | 在哪裡 | 資料從哪來 |
+|---|---|---|
+| 任務追蹤（持久化） | 「追蹤」頁。真實模式的清單來自 `GET /api/orqy/projects`（後端 SQLite 事件紀錄），打開舊專案會讀它的事件重建；示範模式仍用 localStorage | 事件紀錄 |
+| 工作流（瓶頸） | 「工作流」頁：瓶頸卡片（每張附證據事件）、每個子任務的排隊／執行／等驗收時間、資料缺口、介入紀錄 | `bottleneck.ts`，只讀事件重建的狀態 |
+| Agent Inspection | 「Agents」頁：每個 session 的 Provider、角色、子任務、狀態、錯誤、工具核准、事件時間軸；真實模式可讀 AO 對話紀錄 | `inspect.ts`；對話走 `GET /api/ao/sessions/{id}/conversation` |
+| 人工介入 | Inspector 與 Agents 頁的「重試／停止／補充指示」；核准與決定沿用 | 真實：`POST /api/orqy/intervene`；示範：Mock |
+| Workflow Replay | 頂端「重播」或左側「歷史」：時間軸拖曳、逐事件、播放、變速、關鍵事件跳轉；所有頁面都顯示重播那一刻的狀態 | `replay.ts`，獨立 Store、不寫 localStorage |
+
+### 介入怎麼運作
+
+- 停止：後端 kill 該委派的 worker session，再傳「[介入]」訊息給總管。
+- 重試：傳「[介入]」訊息請總管重新派工（不會自動結束原 session）。
+- 補充指示：傳訊息給 worker。
+- 每次介入不論成功失敗都記成 `intervention.recorded` 事件。介入不改任務狀態，狀態等 AO 或追蹤器的後續事件。
+
+### 補上的紀錄缺口
+
+- `track_delegation` 新增 `depends_on`；`track_milestone` 新增 `delegation_ids`、`reviewer_delegation_id`。後端檢查：委派必須屬於同一任務；審查者必須是另一個已完成、不同 session 的委派；有審查者時 check 只能是 passed（要附證據）或 failed。
+- 只有這種里程碑會產生 `review.passed`／`review.failed`，子任務才算驗收。審查員自己的委派不算進進度分母。
+- 總管規則（`roles.py` 的 TRACKING_RULES）已更新，**要重新套用到 AO 專案才會生效**。
+- 追蹤器事件的 id 改成帶任務 id（`trk:{task}:{seq}`），tracker.db 重建後新事件不會因為 id 撞到舊事件而被丟掉。
+
+### 驗證
+
+- `pytest`：60 個，含依賴與審查規則、專案清單（用階段 A 真實錄製）、介入 API（fake AO）、tracker.db 重建。
+- `npm test`：77 個，含用 `real-run.ndjson` 驗證 5 個 session、401 錯誤、2 個沒有驗收的交付子任務、資料缺口；重播「跳到第 i 個 = 從頭套用到 i」；示範模式停止／重試。
+- 合成資料 `fixtures/stage-c-synthetic.ndjson` 由真的 Tracker 規則＋轉換器產生，用來測新欄位，畫面上標「合成測試資料」。
+- 在雲端用 fake AO + 真的後端 + 瀏覽器實測過補充指示與停止確實送到 AO。**沒有在真實 CLI 上測過**，那是本機驗收項目。

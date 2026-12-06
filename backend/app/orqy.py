@@ -108,6 +108,42 @@ class OrqyLog:
         rows = self._db.execute(q + " ORDER BY seq LIMIT ?", (*args, limit)).fetchall()
         return [self._row(r) for r in rows]
 
+    def projects(self) -> list[dict]:
+        """事件紀錄裡的每個專案（有 project.created 的），新的在前。追蹤頁的持久化清單就是這個。"""
+        rows = self._db.execute(
+            "SELECT project_id, MIN(seq) AS first_seq, MAX(seq) AS last_seq, MIN(ts) AS first_ts, MAX(ts) AS last_ts, "
+            "COUNT(*) AS n FROM orqy_events WHERE project_id IS NOT NULL GROUP BY project_id").fetchall()
+        out = []
+        for r in rows:
+            pid = r["project_id"]
+            created = self._db.execute(
+                "SELECT ts, payload FROM orqy_events WHERE project_id=? AND type='project.created' ORDER BY seq LIMIT 1",
+                (pid,)).fetchone()
+            if not created:
+                continue
+            p = json.loads(created["payload"])
+            last = self._db.execute(
+                "SELECT type, payload FROM orqy_events WHERE project_id=? AND type IN "
+                "('project.delivered','task.failed','task.started') AND (task_id IS NULL OR task_id=project_id) "
+                "ORDER BY seq DESC LIMIT 1", (pid,)).fetchone()
+            state = "running"
+            if last and last["type"] == "project.delivered":
+                state = "delivered"
+            elif last and last["type"] == "task.failed":
+                state = "failed"
+            subtasks = self._db.execute(
+                "SELECT COUNT(DISTINCT task_id) AS n FROM orqy_events WHERE project_id=? AND type='task.created'",
+                (pid,)).fetchone()["n"]
+            accepted = self._db.execute(
+                "SELECT COUNT(DISTINCT task_id) AS n FROM orqy_events WHERE project_id=? AND type='review.passed'",
+                (pid,)).fetchone()["n"]
+            out.append({"project_id": pid, "title": p.get("title") or pid, "state": state,
+                        "created_at": int(created["ts"]), "last_at": int(r["last_ts"]), "events": r["n"],
+                        "first_seq": r["first_seq"], "last_seq": r["last_seq"],
+                        "subtasks": subtasks, "accepted": accepted})
+        out.sort(key=lambda x: x["created_at"], reverse=True)
+        return out
+
     def last_seq(self) -> int:
         row = self._db.execute("SELECT MAX(seq) AS m FROM orqy_events").fetchone()
         return row["m"] or 0
@@ -153,7 +189,8 @@ class Translator:
     # ----- tracker -----
     def _tracker_event(self, e: dict) -> list[dict]:
         t, ts, pid, seq = e["type"], e["ts"], e["task_id"], e["seq"]
-        base = f"trk:{seq}"
+        # 帶上追蹤任務 id：tracker.db 重建後 seq 會從 1 重來，不能讓新事件撞到事件紀錄裡的舊 id 而被丟掉
+        base = f"trk:{pid}:{seq}"
         ev = self._ev
         if t == "created":
             return [ev(base, "project.created", ts, pid, title=e.get("title", ""), brief=e.get("summary", ""),
@@ -162,9 +199,21 @@ class Translator:
         if t == "stage":
             return [ev(base, "project.phase_changed", ts, pid, stage=e.get("title", ""))]
         if t == "milestone":
-            return [ev(base, "milestone.recorded", ts, pid, title=e.get("title", ""), summary=e.get("summary", ""),
-                       check=e.get("check", "unverified"), evidence=e.get("evidence", []),
-                       findings=e.get("findings", []), limits=e.get("limits", []), actor=e.get("actor"))]
+            dids = e.get("delegation_ids") or []
+            out = [ev(base, "milestone.recorded", ts, pid, title=e.get("title", ""), summary=e.get("summary", ""),
+                      check=e.get("check", "unverified"), evidence=e.get("evidence", []),
+                      findings=e.get("findings", []), limits=e.get("limits", []), actor=e.get("actor"),
+                      task_ids=dids, reviewer_delegation_id=e.get("reviewer_delegation_id"))]
+            # 只有追蹤器驗證過的獨立審查（另一個已完成的委派、不同 session、passed 附證據或 failed）才算驗收結論
+            reviewer = e.get("reviewer_agent")
+            if reviewer and e.get("check") in ("passed", "failed"):
+                type_ = "review.passed" if e["check"] == "passed" else "review.failed"
+                for did in dids:
+                    out.append(ev(f"{base}:rv:{did}", type_, ts, pid, did, reviewer=provider_of(reviewer),
+                                  reviewer_delegation_id=e.get("reviewer_delegation_id"),
+                                  summary=e.get("summary", ""), reason=e.get("summary", ""),
+                                  evidence=e.get("evidence", []), limits=e.get("limits", []), quiet=True))
+            return out
         if t == "decision_requested":
             return [ev(base, "approval.requested", ts, pid, approval_id=e["decision_id"], question=e.get("title", ""),
                        detail=e.get("context", ""), options=e.get("options", []),
@@ -188,7 +237,8 @@ class Translator:
         if t == "delegated":
             did, role, agent, sid = e["delegation_id"], e.get("role", ""), e.get("agent", ""), e.get("session_id")
             out = [ev(f"{base}:created", "task.created", ts, pid, did, kind="subtask", title=(e.get("summary") or "")[:80],
-                      department=department_of(role), parent_id=None, deps=[], input=e.get("summary", ""),
+                      department=department_of(role), parent_id=None, deps=list(e.get("depends_on") or []),
+                      input=e.get("summary", ""),
                       agent=provider_of(agent), role=role),
                    ev(f"{base}:assigned", "task.assigned", ts, pid, did, sid,
                       agent=provider_of(agent), role=role, harness=agent, reason=f"{role or '委派'}")]
@@ -379,6 +429,18 @@ class Orqy:
                     stored.append(rec)
                     self.hub.publish({"kind": "orqy_event", "seq": rec["seq"], "event": rec})
             return stored
+
+    def record(self, event: dict) -> dict | None:
+        """直接記一個 ORQY 事件（不經轉換），例如使用者的介入。"""
+        with self._lock:
+            rec = self.log.append(event)
+            if rec:
+                self.hub.publish({"kind": "orqy_event", "seq": rec["seq"], "event": rec})
+            return rec
+
+    def delegation(self, delegation_id: str) -> dict:
+        """轉換器記下的委派狀態：最後的 session、狀態。"""
+        return self.log.get_state(f"dlg:{delegation_id}") or {}
 
     async def pump(self, source: LiveHub) -> None:
         """訂閱 /ws/live 的 hub，持續轉換。"""

@@ -12,17 +12,33 @@ import { LogoMark } from "./Park";
 import WorldStage from "./WorldStage";
 import type { State } from "./store";
 import { Store } from "./store";
-import { LiveSource, liveActions } from "./live";
-import type { LiveStatus } from "./live";
-import { I, SourceCtx, describe } from "./ui";
+import { LiveSource, fetchConversation, fetchProjectEvents, fetchProjects, liveActions } from "./live";
+import type { LiveStatus, RemoteProject } from "./live";
+import { I, RecordedCtx, SourceCtx, describe } from "./ui";
 import { ConversationView, DagView, DeveloperView, TrackingView } from "./views";
+import { AgentsView, FlowView, ReplayBar } from "./workflow";
+import type { ReplaySource } from "./replay";
+import { Replayer, parseNdjson } from "./replay";
+
 
 // 單一事件來源：Mock Event Generator → Store → 所有檢視。換成真實後端時只換掉 generator。
 const store = new Store();
 const mock = new MockGenerator(store);
 const token = () => getToken();
 const liveSrc = new LiveSource(store, token);
-const liveAct = liveActions(token);
+const liveAct = liveActions(token, () => store.s.project?.id);
+
+/** 內建的重播資料：階段 A 在 Yuriy 電腦上錄下的真實執行，以及合成測試資料。事件檔在切到重播時才載入 */
+const BUILTIN_SOURCES: (Omit<ReplaySource, "events"> & { load: () => Promise<string> })[] = [
+  { id: "real-run", label: "階段 A 真實錄製：subtract 函式 + PEP 8 筆記", kind: "real-recording", load: () => import("./fixtures/real-run.ndjson?raw").then((m) => m.default),
+    note: "2026-12-05 在 Yuriy 的電腦上用真實的 Claude Code、Codex、Hermes 跑出來的事件（當時還沒有依賴與審查綁定欄位）。" },
+  { id: "stage-c", label: "合成資料：依賴、審查綁定與介入", kind: "synthetic", load: () => import("./fixtures/stage-c-synthetic.ndjson?raw").then((m) => m.default),
+    note: "測試用的合成資料：手寫的輸入經過真的追蹤器規則與轉換器產生，用來展示新欄位，不是真實執行。" },
+  { id: "lifecycle", label: "合成資料：完整生命週期", kind: "synthetic", load: () => import("./fixtures/lifecycle.ndjson?raw").then((m) => m.default),
+    note: "測試用的合成資料：手寫的追蹤器與 AO 訊息經過真的轉換器產生，不是真實執行。" },
+];
+const builtinSources = (): ReplaySource[] => BUILTIN_SOURCES.map(({ load: _l, ...x }) => ({ ...x, events: [] }));
+const replayActions: Actions = { resolveApproval() { /* 重播時不能決定過去的事 */ } };
 
 function useStore() {
   const [, setN] = useState(0);
@@ -40,16 +56,37 @@ function useReducedMotion(): [boolean, (v: boolean) => void] {
   return [override ?? sys, setOverride];
 }
 
-type View = "world" | "graph" | "track" | "dev" | "chat";
-const VIEWS: [View, string][] = [["world", "物流世界"], ["graph", "任務圖"], ["track", "追蹤"], ["dev", "開發者"], ["chat", "對話"]];
+type View = "world" | "graph" | "track" | "flow" | "agents" | "dev" | "chat";
+const VIEWS: [View, string][] = [["world", "物流世界"], ["graph", "任務圖"], ["track", "追蹤"], ["flow", "工作流"], ["agents", "Agents"], ["dev", "開發者"], ["chat", "對話"]];
+type Mode = "demo" | "live" | "replay";
 
 export default function OrqyApp() {
-  const s = useStore();
+  const mainState = useStore();
   const [sel, setSel] = useState<Selection>(null);
   const [view, setView] = useState<View>("world");
   const [reduced, setReduced] = useReducedMotion();
   const [toast, setToast] = useState<string | null>(null);
-  const [mode, setMode] = useState<"demo" | "live">("demo");
+  const [mode, setMode] = useState<Mode>("demo");
+  const [replay, setReplay] = useState<Replayer | null>(null);
+  const [replaySources, setReplaySources] = useState<ReplaySource[]>(builtinSources);
+  const [replayId, setReplayId] = useState(BUILTIN_SOURCES[0].id);
+  const [replayErr, setReplayErr] = useState<string | null>(null);
+  const [, setReplayTick] = useState(0);
+  useEffect(() => replay?.subscribe(() => setReplayTick((n) => (n + 1) % 1e9)), [replay]);
+  const replayRef = useRef<Replayer | null>(null);
+  replayRef.current = replay;
+  const s = mode === "replay" && replay ? replay.store.s : mainState;
+  // 真實模式的追蹤清單：後端事件紀錄裡的所有專案（持久化在 SQLite，不靠瀏覽器）
+  const [remote, setRemote] = useState<RemoteProject[] | null>(null);
+  const [remoteErr, setRemoteErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (mode !== "live") { setRemote(null); return; }
+    let stop = false;
+    const load = () => fetchProjects(token).then((x) => { if (!stop) { setRemote(x); setRemoteErr(null); } }).catch((e) => { if (!stop) setRemoteErr(String(e?.message ?? e)); });
+    load();
+    const id = setInterval(load, 15000);
+    return () => { stop = true; clearInterval(id); };
+  }, [mode, mainState.project?.id, mainState.project?.state]);
   const [, setLiveTick] = useState(0);
   useEffect(() => { liveSrc.onStatus(() => setLiveTick((n) => n + 1)); }, []);
   const [dockOpen, setDockOpen] = useState(true);
@@ -61,7 +98,9 @@ export default function OrqyApp() {
   useEffect(() => {
     let raf = 0, last = performance.now();
     const loop = (t: number) => {
-      if (modeRef.current === "live") { liveSrc.advance(); store.notify(); } else mock.advance(Math.min(100, t - last));
+      if (modeRef.current === "live") { liveSrc.advance(); store.notify(); }
+      else if (modeRef.current === "replay") replayRef.current?.advance(Math.min(100, t - last));
+      else mock.advance(Math.min(100, t - last));
       last = t; raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
@@ -69,7 +108,53 @@ export default function OrqyApp() {
   }, []);
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(null), 5000); return () => clearTimeout(id); }, [toast]);
 
-  const switchMode = async (m: "demo" | "live") => {
+  const openReplay = (src: ReplaySource) => {
+    setReplayErr(null);
+    if (!src.events.length) { setReplayErr("這份資料沒有任何事件"); setReplay(null); return; }
+    const r = new Replayer(src.events);
+    r.seek(r.length); // 先顯示最後的結果，再往回拖
+    setReplay(r);
+  };
+  const pickReplay = async (id: string) => {
+    setReplayId(id); setSel(null);
+    let src = replaySources.find((x) => x.id === id);
+    const builtin = BUILTIN_SOURCES.find((x) => x.id === id);
+    if (src && !src.events.length && builtin) {
+      try {
+        const loaded: ReplaySource = { ...src, events: parseNdjson(await builtin.load()).events };
+        setReplaySources((xs) => xs.map((x) => (x.id === id ? loaded : x)));
+        src = loaded;
+      } catch (e) { setReplayErr(`載入失敗：${e instanceof Error ? e.message : String(e)}`); return; }
+    }
+    if (src) openReplay(src);
+  };
+  const addReplaySource = (src: ReplaySource) => {
+    setReplaySources((xs) => [...xs.filter((x) => x.id !== src.id), src]);
+    setReplayId(src.id); setSel(null);
+    openReplay(src);
+  };
+  const uploadReplay = async (f: File) => {
+    const { events, bad } = parseNdjson(await f.text());
+    if (!events.length) { setReplayErr(`「${f.name}」裡沒有可以讀的事件${bad ? `（${bad} 行格式不對）` : ""}`); return; }
+    addReplaySource({ id: `upload:${f.name}:${f.size}`, label: `上傳：${f.name}`, kind: "upload", events,
+      note: `${events.length} 個事件${bad ? `，略過 ${bad} 行格式不對的資料` : ""}。來源由你決定，ORQY 不知道它是真實還是模擬。` });
+  };
+  /** 從追蹤頁「重播這個專案」：讀後端這個專案的全部事件 */
+  const replayRemote = async (pid: string, title: string) => {
+    try {
+      const events = await fetchProjectEvents(token, pid);
+      liveSrc.stop();
+      setMode("replay");
+      addReplaySource({ id: `backend:${pid}`, label: `後端紀錄：${title}`, kind: "backend", events, note: `從後端事件紀錄讀出 ${events.length} 個事件（真實資料）。` });
+    } catch (e) { setToast(`讀不到這個專案的事件：${e instanceof Error ? e.message : String(e)}`); }
+  };
+  const loadRemote = async (pid: string) => {
+    const r = new Replayer(await fetchProjectEvents(token, pid));
+    r.seek(r.length);
+    return r.store.s;
+  };
+
+  const switchMode = async (m: Mode) => {
     if (m === mode) return;
     setSel(null);
     if (m === "live") {
@@ -77,6 +162,11 @@ export default function OrqyApp() {
       mock.reset();
       setMode("live");
       liveSrc.start();
+    } else if (m === "replay") {
+      liveSrc.stop();
+      mock.reset();
+      setMode("replay");
+      if (!replay) pickReplay(replayId);
     } else {
       liveSrc.stop();
       mock.reset();
@@ -87,7 +177,9 @@ export default function OrqyApp() {
   const p = s.project;
   const pending = s.approvals.filter((a) => a.resolved === undefined);
   const live = mode === "demo" && mock.running;
-  const actions: Actions = mode === "live" ? liveAct : mock;
+  const actions: Actions = mode === "live" ? liveAct : mode === "replay" ? replayActions : mock;
+  const replaySrc = replaySources.find((x) => x.id === replayId);
+  const sourceKind = mode === "live" ? "real" : mode === "replay" ? (replaySrc?.kind === "synthetic" ? "mock" : s.project?.source ?? "real") : "mock";
 
   const run = (text: string) => {
     const q = text.trim();
@@ -103,9 +195,10 @@ export default function OrqyApp() {
   };
 
   return (
-    <SourceCtx.Provider value={mode === "live" ? "real" : "mock"}>
+    <SourceCtx.Provider value={sourceKind}>
+    <RecordedCtx.Provider value={mode === "replay"}>
     <div className="oq">
-      <Rail view={view} setView={setView} />
+      <Rail view={view} setView={setView} onHistory={() => switchMode("replay")} replay={mode === "replay"} />
       <main className="oq-main">
         <header className="oq-top">
           <div className="oq-top-title">
@@ -114,12 +207,17 @@ export default function OrqyApp() {
               <span className="oq-demo" title="所有車輛、工作人員、事件與數字都由瀏覽器內的 Mock Event Generator 產生，沒有呼叫任何 CLI、沒有讀寫任何檔案">
                 示範模式：模擬事件，未連接任何 CLI
               </span>
+            ) : mode === "replay" ? (
+              <span className={`oq-live ${replaySrc?.kind === "synthetic" ? "replay-mock" : "replay"}`} role="status">
+                重播：{replaySrc?.kind === "synthetic" ? "合成資料，不是真實執行" : "錄下來的事件，不是即時"}，不能介入
+              </span>
             ) : <LiveBadge status={liveSrc.status} lastSeq={liveSrc.lastSeq} error={liveSrc.error} />}
           </div>
           <div className="oq-controls">
             <div className="oq-seg" role="group" aria-label="事件來源">
               <button aria-pressed={mode === "demo"} onClick={() => switchMode("demo")}>示範</button>
               <button aria-pressed={mode === "live"} onClick={() => switchMode("live")}>真實</button>
+              <button aria-pressed={mode === "replay"} onClick={() => switchMode("replay")}>重播</button>
             </div>
             {mode === "demo" ? (
               <>
@@ -131,9 +229,9 @@ export default function OrqyApp() {
                   {[1, 2, 4].map((v) => <button key={v} aria-pressed={mock.speed === v} onClick={() => mock.setSpeed(v)}>{v}×</button>)}
                 </div>
               </>
-            ) : (
+            ) : mode === "live" ? (
               <button className="oq-btn ghost" onClick={() => { store.reset(); setSel(null); liveSrc.stop(); liveSrc.start(); }} title="清掉畫面，從第一個事件重播，用來確認狀態可以完整重建">重新同步</button>
-            )}
+            ) : null}
             <label className="oq-toggle"><input type="checkbox" checked={reduced} onChange={(e) => setReduced(e.target.checked)} />減少動態</label>
             <span className="oq-clock" aria-label={mode === "demo" ? "模擬時間" : "距離第一個事件"}>{fmtClock(s.clock)}</span>
           </div>
@@ -150,7 +248,9 @@ export default function OrqyApp() {
           {p?.source === "real" ? <span className="oq-stage-name">{p.stage ? `階段：${p.stage}` : "階段：總管尚未回報"}</span> : <Phases phase={p?.phase ?? 0} revisions={p?.revisions ?? 0} delivered={p?.state === "delivered"} />}
         </div>
 
-        {pending.length > 0 && (
+        {mode === "replay" && <ReplayBar r={replay} sources={replaySources} sourceId={replayId} onSource={pickReplay} onUpload={uploadReplay} error={replayErr} />}
+
+        {pending.length > 0 && mode !== "replay" && (
           <button className="oq-alert" onClick={() => setSel({ kind: "approval", id: pending[0].id })}>
             <I.wait /><span className="oq-grow">總部在檢查哨等你決定：{pending[0].question}</span><span className="oq-alert-go">查看並決定</span>
           </button>
@@ -162,42 +262,47 @@ export default function OrqyApp() {
               <WorldStage s={s} sel={sel} onSelect={setSel} reduced={reduced} canStress={mode === "demo"} onStress={() => { mock.reset(); setSel(null); }} store={store} />
               {!p && mode === "demo" && <StartCard onStart={(t) => run(t)} />}
               {!p && mode === "live" && <LiveEmpty status={liveSrc.status} />}
+              {!p && mode === "replay" && <div className="oq-start"><h2>還沒播到專案建立</h2><p>按播放或拖曳上方的時間軸。</p></div>}
               <Legend />
             </div>
           )}
           {view === "graph" && <DagView s={s} sel={sel} onSelect={setSel} />}
-          {view === "track" && <TrackingView s={s} mock={actions} onSelect={setSel} onClear={() => store.clearArchive()} />}
+          {view === "track" && <TrackingView key={mode} s={s} mock={actions} onSelect={setSel} onClear={() => store.clearArchive()}
+            remote={mode === "live" ? { projects: remote, error: remoteErr, load: loadRemote, replay: replayRemote } : undefined} replaying={mode === "replay"} />}
+          {view === "flow" && <FlowView s={s} onSelect={setSel} />}
+          {view === "agents" && <AgentsView s={s} sel={sel} onSelect={setSel} actions={actions} loadConversation={mode === "live" ? (sid) => fetchConversation(token, sid) : undefined} />}
           {view === "dev" && <DeveloperView s={s} sel={sel} onSelect={setSel} />}
           {view === "chat" && <ConversationView s={s} mock={actions} onSelect={setSel} />}
         </section>
 
         <Dock s={s} onSelect={setSel} open={dockOpen} setOpen={setDockOpen} />
-        <CommandBar onRun={run} running={live} toast={toast} onToast={() => setToast(null)} disabled={mode === "live"} />
+        <CommandBar onRun={run} running={live} toast={toast} onToast={() => setToast(null)} disabled={mode !== "demo"} replay={mode === "replay"} />
       </main>
       <Inspector s={s} sel={sel} onSelect={setSel} mock={actions} />
     </div>
+    </RecordedCtx.Provider>
     </SourceCtx.Provider>
   );
 }
 
 // ---------- 左側導覽：規格的八個入口。還沒做的標成後續階段，不假裝能用 ----------
-function Rail({ view, setView }: { view: View; setView: (v: View) => void }) {
-  const items: { label: string; icon: () => JSX.Element; go?: View; later?: string }[] = [
+function Rail({ view, setView, onHistory, replay }: { view: View; setView: (v: View) => void; onHistory: () => void; replay: boolean }) {
+  const items: { label: string; icon: () => JSX.Element; go?: View; act?: () => void; on?: boolean; later?: string }[] = [
     { label: "指揮中心", icon: I.command, go: "chat" },
     { label: "專案", icon: I.project, go: "track" },
     { label: "物流世界", icon: I.world, go: "world" },
-    { label: "Agents", icon: I.agents, go: "dev" },
-    { label: "工作流程", icon: I.flow, later: "Stage 3" },
-    { label: "知識庫", icon: I.book, later: "Stage 4" },
-    { label: "歷史", icon: I.history, later: "Stage 2" },
-    { label: "設定", icon: I.settings, later: "Stage 2" },
+    { label: "Agents", icon: I.agents, go: "agents" },
+    { label: "工作流程", icon: I.flow, go: "flow" },
+    { label: "知識庫", icon: I.book, later: "之後的階段" },
+    { label: "歷史", icon: I.history, act: onHistory, on: replay },
+    { label: "設定", icon: I.settings, later: "之後的階段" },
   ];
   return (
     <nav className="oq-rail" aria-label="主要導覽">
       <span className="oq-rail-logo" aria-label="ORQY"><LogoMark size={34} /></span>
       {items.map((it) => (
-        <button key={it.label} className={it.go === view ? "on" : ""} disabled={!!it.later} title={it.later ? `${it.later} 才會開放` : undefined}
-          aria-current={it.go === view ? "page" : undefined} onClick={() => it.go && setView(it.go)}>
+        <button key={it.label} className={(it.go === view && !it.act) || it.on ? "on" : ""} disabled={!!it.later} title={it.later ? `${it.later} 才會開放` : it.act ? "重播過去的事件" : undefined}
+          aria-current={it.go === view ? "page" : undefined} onClick={() => (it.act ? it.act() : it.go && setView(it.go))}>
           <it.icon /><span>{it.label}</span>
         </button>
       ))}
@@ -323,7 +428,7 @@ function Mapping() {
 }
 
 // ---------- 底部指令列 ----------
-function CommandBar({ onRun, running, toast, onToast, disabled }: { onRun: (t: string) => void; running: boolean; toast: string | null; onToast: () => void; disabled?: boolean }) {
+function CommandBar({ onRun, running, toast, onToast, disabled, replay }: { onRun: (t: string) => void; running: boolean; toast: string | null; onToast: () => void; disabled?: boolean; replay?: boolean }) {
   const [text, setText] = useState("");
   const ref = useRef<HTMLInputElement>(null);
   const hints = running ? ["進度", `${AGENTS.codex.cli} 在做什麼`] : [];
@@ -333,7 +438,7 @@ function CommandBar({ onRun, running, toast, onToast, disabled }: { onRun: (t: s
       {toast && <button type="button" className="oq-toast" onClick={onToast}><LogoMark size={18} />{toast}</button>}
       <span className="oq-cmd-mark"><LogoMark size={20} /></span>
       <input ref={ref} value={text} onChange={(e) => setText(e.target.value)} aria-label="給總部的指令" disabled={disabled}
-        placeholder={disabled ? "真實模式的指令還沒接上總管。要下需求，請到「對話」頁跟總管說" : running ? "問總部，例如「進度」或「codex 在做什麼」" : "描述你想完成的事，按 Enter 開始模擬"} />
+        placeholder={replay ? "重播中只能看，不能下指令" : disabled ? "真實模式的指令還沒接上總管。要下需求，請到「對話」頁跟總管說" : running ? "問總部，例如「進度」或「codex 在做什麼」" : "描述你想完成的事，按 Enter 開始模擬"} />
       {hints.map((h) => <button key={h} type="button" className="oq-hint" onClick={() => submit(h)}>{h}</button>)}
       <button className="oq-btn primary" disabled={disabled || !text.trim()}><I.send />{running ? "送出" : "開始"}</button>
     </form>
